@@ -8,7 +8,10 @@ from threading import Lock, Thread
 import cv2
 import numpy as np
 
+from .errors import AppError
+
 logger = logging.getLogger(__name__)
+MAX_EVIDENCE_BYTES = 100_000
 
 
 @dataclass(frozen=True)
@@ -41,10 +44,21 @@ def encode_evidence(image: np.ndarray, box: tuple[int, int, int, int] | None = N
     if max(target.shape[:2]) > 960:
         scale = 960 / max(target.shape[:2])
         target = cv2.resize(target, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    ok, encoded = cv2.imencode(".jpg", target, [cv2.IMWRITE_JPEG_QUALITY, 82])
-    if not ok:
-        raise RuntimeError("JPEG encoding failed")
-    return encoded.tobytes()
+    # Only compress evidence, after matching and liveness checks. Keep the
+    # field of view and avoid degrading JPEG quality on smaller images.
+    for attempt in range(6):
+        quality = (82, 74, 67)[min(attempt, 2)]
+        ok, encoded = cv2.imencode(".jpg", target, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if not ok:
+            break
+        if encoded.nbytes <= MAX_EVIDENCE_BYTES:
+            return encoded.tobytes()
+        if quality == 67:
+            scale = min(0.85, 0.95 * (MAX_EVIDENCE_BYTES / encoded.nbytes) ** 0.5)
+            h, w = target.shape[:2]
+            size = max(1, round(w * scale)), max(1, round(h * scale))
+            target = cv2.resize(target, size, interpolation=cv2.INTER_AREA)
+    raise AppError("image_encoding", "Không tạo được ảnh minh chứng.", 503)
 
 
 class EvidenceQueue:

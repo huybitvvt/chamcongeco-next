@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException
 from backend.logging_config import configure_logging
 
 from .errors import AppError
+from .frame_updates import FrameUpdates
 from .cloudfly import CloudFlyPhotos
 from .photos import LocalPhotos, SupabasePhotos
 from .quality import quality_policy
@@ -396,6 +397,7 @@ def create_app(
         await websocket.accept()
         current: AttendanceApplication = websocket.app.state.core
         group_session: GroupRecognitionSession | None = None
+        updates = None
         try:
             # Optional header auth works immediately; browser clients send first JSON config+token frame.
             header_auth = not settings.admin_key or websocket.headers.get("authorization", "").startswith("Bearer ")
@@ -416,6 +418,7 @@ def create_app(
                     msg_type = payload.get("type")
                     if msg_type in {"auth", "config"}:
                         await _authenticate_ws(websocket, payload)
+                        updates = FrameUpdates() if payload.get("updates") == "changes-v1" else None
                         group_session = GroupRecognitionSession(
                             current,
                             camera_id=str(payload.get("camera_id") or "browser-kiosk")[:64],
@@ -432,6 +435,8 @@ def create_app(
                         )
                     elif msg_type == "reset" and group_session is not None:
                         group_session.tracker.reset()
+                        if updates is not None:
+                            updates = FrameUpdates()
                         await websocket.send_json({"type": "reset_ok"})
                     elif msg_type == "ping":
                         await websocket.send_json({"type": "pong"})
@@ -449,7 +454,7 @@ def create_app(
                     try:
                         bgr = await asyncio.to_thread(decode_fast, raw, settings.max_image_pixels)
                         result = await asyncio.to_thread(group_session.process_frame, bgr)
-                        await websocket.send_json(result)
+                        await websocket.send_json(updates.encode(result) if updates else result)
                     except AppError as error:
                         await websocket.send_json({"type": "error", "code": error.code, "detail": error.message})
         except AppError as error:
@@ -543,6 +548,7 @@ def create_app(
     @application.websocket("/api/ws/cameras/{camera_id}")
     async def ws_camera_stream(websocket: WebSocket, camera_id: str):
         await websocket.accept()
+        updates = FrameUpdates() if websocket.query_params.get("updates") == "changes-v1" else None
         current: AttendanceApplication = websocket.app.state.core
         try:
             if settings.admin_key and not websocket.headers.get("authorization", "").startswith("Bearer "):
@@ -565,7 +571,9 @@ def create_app(
                         continue
                     if item is None:
                         break
-                    await websocket.send_json(item)
+                    packet = updates.encode(item) if updates else item
+                    if packet != 0:
+                        await websocket.send_json(packet)
             finally:
                 worker.unsubscribe(queue)
         except AppError as error:

@@ -76,6 +76,12 @@ class GroupRecognitionSession:
         """Run fast detection + tracking + slow batched evaluation on one BGR frame."""
         with self._lock:
             now = monotonic() if now_mono is None else now_mono
+            # A quiet kiosk can pause uploads after an empty frame. Don't
+            # associate the next person with a lost track's votes or receipt.
+            if now - self.last_activity >= 3 and self.tracker.tracks and all(
+                track.lost_frames > 0 for track in self.tracker.tracks
+            ):
+                self.tracker.reset()
             self.last_activity = now
             t_start = perf_counter()
             height, width = image.shape[:2]

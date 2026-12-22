@@ -12,23 +12,26 @@ const context = crop.getContext('2d', { willReadFrequently: true })
 
 worker.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   try {
-    if (data.type === 'init') {
-      validatePolicy(data.policy!)
-      policy = data.policy!
+    if (data.type === 'init' || data.type === 'presence') {
+      const presence = data.type === 'presence'
+      if (!presence) validatePolicy(data.policy!)
+      policy = presence ? null : data.policy!
       const files = await FilesetResolver.forVisionTasks('/vision/tasks-vision-1.2.3', true)
       model = await FaceLandmarker.createFromOptions(files, {
         baseOptions: { modelAssetPath: '/vision/face-landmarker-64184e229b263107.task', delegate: 'CPU' },
-        runningMode: 'VIDEO', numFaces: 2, outputFacialTransformationMatrixes: true, outputFaceBlendshapes: false,
-        minFaceDetectionConfidence: .6, minFacePresenceConfidence: .6, minTrackingConfidence: .6,
+        runningMode: 'VIDEO', numFaces: presence ? 1 : 2,
+        outputFacialTransformationMatrixes: !presence, outputFaceBlendshapes: false,
+        minFaceDetectionConfidence: presence ? .35 : .6,
+        minFacePresenceConfidence: presence ? .35 : .6, minTrackingConfidence: .6,
       })
       worker.postMessage({ type: 'ready', id: data.id } satisfies WorkerReply)
       return
     }
-    if (!model || !policy || !data.bitmap || !context) throw new Error('Tracker is not ready')
+    if (!model || !data.bitmap || !context) throw new Error('Tracker is not ready')
     const bitmap = data.bitmap
     const result = model.detectForVideo(bitmap, data.timestamp ?? performance.now())
     const frame: FrameAssessment = { faceCount: result.faceLandmarks.length, orientation: null, issue: null, score: 0, brightness: 0, sharpness: 0 }
-    if (frame.faceCount === 1) {
+    if (policy && frame.faceCount === 1) {
       const points = result.faceLandmarks[0]
       const matrix = result.facialTransformationMatrixes[0]?.data
       frame.orientation = matrix ? orientationFromMatrix(matrix) : null

@@ -17,6 +17,13 @@ Nhánh `deploy/render-handover-20261222` gồm giao diện, API chấm công cá
 - Đặt `FACE_CORS_ORIGINS` trên API đúng bằng URL giao diện, không có dấu gạch chéo cuối. Giữ `APP_ENV=production` để luôn yêu cầu mã truy cập.
 - `render.yaml` là mẫu tạo mới. Không chạy lại Blueprint nếu hai dịch vụ đã có. Muốn cập nhật, kiểm tra commit trên đúng nhánh rồi chọn **Manual Deploy** cho từng dịch vụ.
 
+## Giảm lưu lượng camera
+
+- Với webcam của trình duyệt, chọn **Chấm công tập thể** và để tab hiển thị. Khi khung hình yên và bộ dò cục bộ đã sẵn sàng, trạm gửi một ảnh kiểm tra sau mỗi 15 giây. Khuôn mặt hoặc chuyển động sẽ kích hoạt gửi ảnh nhanh hơn, tối đa khoảng 6 ảnh/giây. Nếu bộ dò chưa tải được, trạm vẫn gửi ảnh kiểm tra mỗi giây. Ẩn tab sẽ dừng camera.
+- Với **Chấm công**, lần bấm đầu và việc lấy lại biên nhận được xử lý ngay. Nếu máy chủ chưa thấy khuôn mặt, trình duyệt kiểm tra lại sau tối đa khoảng 3 giây khi cảnh đứng yên. Máy chủ vẫn kiểm tra danh tính và chống giả mạo trước khi ghi công.
+- Trạm mới dùng WebSocket `changes-v1`. Máy chủ gửi đủ kết quả khi đổi trạng thái hoặc có lượt chấm công, chỉ gửi tọa độ và độ tin cậy khi hai trường này thay đổi. Trạm cũ vẫn nhận đủ kết quả. Ảnh minh chứng cá nhân và nhóm được nén sau nhận diện, tối đa 100.000 byte/ảnh.
+- Theo dõi **Usage** trong Render. Tải giao diện, mô hình lần đầu, phản hồi API, ảnh gửi đi CloudFly và luồng xem trước RTSP đều dùng [băng thông đi ra](https://render.com/docs/outbound-bandwidth). Nếu cần xem RTSP cả ngày, dùng máy ở mạng nội bộ. Mở khung xem trước từ Render vẫn tải ảnh liên tục, kể cả khi không có người.
+
 ## Chấm công khi đeo khẩu trang
 
 1. Mở **Đăng ký nhân viên** hoặc **Cập nhật ảnh** của đúng nhân viên. Sau khi có sự đồng ý, thu 5 góc hoặc tải ảnh rõ mặt lên. Với hồ sơ cũ, bộ ảnh mới sẽ thay bộ ảnh cùng mô hình.

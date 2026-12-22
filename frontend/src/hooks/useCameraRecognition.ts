@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getRequestStatus, recognizeFrame } from '../services/api'
 import type { CameraState, RecognitionState, RecognizedFace, RecognitionResponse } from '../types/face'
 import { configureCamera } from '../enrollment/camera'
+import { PresenceGate } from '../enrollment/presence'
 
 const INTENT_KEY = 'attendly.pending-punch'
 interface UseCameraRecognitionOptions {
@@ -20,6 +21,7 @@ export function useCameraRecognition({ recognitionEnabled, onAttendanceUpdated }
   const requestIdRef = useRef(initialIntent)
   const recoveryRef = useRef(!!initialIntent)
   const delayRef = useRef(250)
+  const idleRef = useRef<PresenceGate | null>(null)
   const [cameraState, setCameraState] = useState<CameraState>('idle')
   const [recognitionState, setRecognitionState] = useState<RecognitionState>('idle')
   const [faces, setFaces] = useState<RecognizedFace[]>([])
@@ -28,6 +30,8 @@ export function useCameraRecognition({ recognitionEnabled, onAttendanceUpdated }
   const [error, setError] = useState<string | null>(null)
 
   const releaseStream = useCallback(() => {
+    idleRef.current?.close()
+    idleRef.current = null
     streamRef.current?.getTracks().forEach(track => track.stop())
     streamRef.current = null
     if (videoRef.current) videoRef.current.srcObject = null
@@ -108,6 +112,11 @@ export function useCameraRecognition({ recognitionEnabled, onAttendanceUpdated }
   const captureAndRecognize = useCallback(async () => {
     const video = videoRef.current
     if (!recognitionEnabled || !video || !streamRef.current?.active || busyRef.current || video.readyState < 2 || !video.videoWidth) return
+    // A button press and receipt recovery always reach the server immediately.
+    if (!recoveryRef.current && idleRef.current && !idleRef.current.shouldSend(video, false)) {
+      delayRef.current = 180
+      return
+    }
     const generation = generationRef.current
     const controller = new AbortController()
     busyRef.current = true
@@ -141,6 +150,12 @@ export function useCameraRecognition({ recognitionEnabled, onAttendanceUpdated }
       recoveryRef.current = false
       setFrameSize({ width, height })
       if (!acceptReceipt(result)) {
+        if (result.faces.length) {
+          idleRef.current?.close()
+          idleRef.current = null
+        } else {
+          idleRef.current ??= new PresenceGate(3000)
+        }
         setFaces(result.faces)
         setRecognitionState(result.faces.length ? 'unknown' : 'no-face')
         setError(null)

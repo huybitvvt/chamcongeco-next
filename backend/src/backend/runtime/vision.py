@@ -17,6 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .assets import LEGACY_MODEL_ID, MASK_FILE, PAD_FILES, model_id_for, profile_spec, verify
 from .errors import AppError
+from .evidence_queue import encode_evidence
 from .quality import check_quality
 from .settings import Settings
 
@@ -63,14 +64,7 @@ class Analysis:
     quality: dict | None = None
 
     def jpeg(self) -> bytes:
-        image = self.image
-        if max(image.shape[:2]) > 1280:
-            scale = 1280 / max(image.shape[:2])
-            image = cv2.resize(image, None, fx=scale, fy=scale)
-        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if not ok:
-            raise AppError("image_encoding", "Không tạo được ảnh minh chứng.")
-        return encoded.tobytes()
+        return encode_evidence(self.image)
 
 
 def select_providers(preference: str, available: list[str] | None = None) -> list[str]:

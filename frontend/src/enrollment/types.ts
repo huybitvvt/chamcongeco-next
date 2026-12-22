@@ -35,5 +35,5 @@ export interface EnrollmentValidation {
   reference_checked: boolean
   quality: { brightness: number; sharpness: number; face_pixels: number; policy_version: string } | null
 }
-export interface WorkerRequest { type: 'init' | 'frame'; id: number; bitmap?: ImageBitmap; timestamp?: number; policy?: QualityPolicy }
+export interface WorkerRequest { type: 'init' | 'presence' | 'frame'; id: number; bitmap?: ImageBitmap; timestamp?: number; policy?: QualityPolicy }
 export type WorkerReply = { type: 'ready'; id: number } | { type: 'frame'; id: number; frame: FrameAssessment } | { type: 'error'; id: number }

@@ -22,6 +22,9 @@ export interface FaceLocation {
 }
 
 export interface RecognizedFace {
+  is_masked?: boolean
+  frames_collected?: number
+  frames_required?: number
   employee_id: string | null
   name: string
   distance: number | null

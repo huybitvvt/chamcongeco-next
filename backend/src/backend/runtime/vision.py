@@ -17,6 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .assets import LEGACY_MODEL_ID, MASK_FILE, PAD_FILES, model_id_for, profile_spec, verify
 from .errors import AppError
+from .evidence_queue import encode_evidence
 from .quality import check_quality
 from .settings import Settings
 
@@ -31,6 +32,8 @@ ALIGNMENT = np.array(
 class Face:
     location: tuple[int, int, int, int]
     embedding: np.ndarray | None = None
+    is_masked: bool = False
+    liveness_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -61,14 +64,7 @@ class Analysis:
     quality: dict | None = None
 
     def jpeg(self) -> bytes:
-        image = self.image
-        if max(image.shape[:2]) > 1280:
-            scale = 1280 / max(image.shape[:2])
-            image = cv2.resize(image, None, fx=scale, fy=scale)
-        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if not ok:
-            raise AppError("image_encoding", "Không tạo được ảnh minh chứng.")
-        return encoded.tobytes()
+        return encode_evidence(self.image)
 
 
 def select_providers(preference: str, available: list[str] | None = None) -> list[str]:
@@ -541,14 +537,24 @@ class Vision:
             top, right, bottom, left = _box_location(image, box)
             roi = image[top:bottom, left:right]
             quality = timed("quality", lambda: check_quality(roi, self.settings))
+            candidate = DetectedFace((top, right, bottom, left), box, 1.0, landmarks)
+            masked = False
+            if self.mask_detector is not None and self.settings.engine != "dlib":
+                masked = timed("mask", lambda: self._detect_masks_batch(image, [candidate])[0][0])
+            score = None
             if liveness:
                 score = timed("pad", lambda: self.liveness_score(image, box))
                 if score < self.settings.liveness_threshold:
+                    if masked:
+                        raise AppError(
+                            "spoof_detected", "Chưa xác minh được người thật khi đeo khẩu trang. "
+                            "Nhìn thẳng, tránh ngược sáng và để rõ vùng mắt.", 403
+                        )
                     raise AppError(
                         "spoof_detected", "Chưa xác minh được khuôn mặt thật. Không dùng ảnh hoặc màn hình.", 403
                     )
             embedding = timed("embedding", lambda: self._embedding(image, box, landmarks))
-            return Analysis(image, (Face((top, right, bottom, left), embedding),), stages, quality)
+            return Analysis(image, (Face(candidate.location, embedding, masked, score),), stages, quality)
         finally:
             self._lock.release()
             logger.info("vision_completed | stages_ms=%s", stages)

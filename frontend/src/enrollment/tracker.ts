@@ -23,14 +23,14 @@ export class VisionTracker {
     this.pending.clear()
   }
 
-  private request(type: 'init' | 'frame', bitmap?: ImageBitmap, timestamp?: number, policy?: QualityPolicy): Promise<WorkerReply> {
+  private request(type: 'init' | 'presence' | 'frame', bitmap?: ImageBitmap, timestamp?: number, policy?: QualityPolicy): Promise<WorkerReply> {
     if (this.closed) { bitmap?.close(); return Promise.reject(new DOMException('Đã hủy.', 'AbortError')) }
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error(type === 'init' ? 'Tải bộ hướng dẫn camera quá lâu. Thử lại hoặc chọn Tải ảnh lên.' : 'Camera phản hồi chậm. Hãy bắt đầu lại.'))
-      }, type === 'init' ? 45_000 : 8_000)
+      }, type === 'frame' ? 8_000 : 45_000)
       this.pending.set(id, { resolve, reject, timer })
       try { this.worker.postMessage({ type, id, bitmap, timestamp, policy }, bitmap ? [bitmap] : []) }
       catch (error) { clearTimeout(timer); this.pending.delete(id); bitmap?.close(); reject(error) }
@@ -38,6 +38,7 @@ export class VisionTracker {
   }
 
   async initialize(policy: QualityPolicy) { await this.request('init', undefined, undefined, policy) }
+  async initializePresence() { await this.request('presence') }
   async analyze(bitmap: ImageBitmap, timestamp: number): Promise<FrameAssessment> {
     const reply = await this.request('frame', bitmap, timestamp)
     if (reply.type !== 'frame') throw new Error('Không đọc được hướng khuôn mặt.')

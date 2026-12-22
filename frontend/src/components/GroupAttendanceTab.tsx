@@ -360,8 +360,8 @@ export function GroupAttendanceTab({ onGoToEnrollment }: { onGoToEnrollment?: ()
 
             {cameraState === 'active' && spoofActive ? (
               <div className="spoof-warning" role="alert">
-                <strong><WarningAlt size={16} aria-hidden="true" /> Cảnh báo nghi ngờ ảnh hoặc màn hình</strong>
-                <span>Không ghi nhận lượt công cho khung hình nghi giả mạo.</span>
+                <strong><WarningAlt size={16} aria-hidden="true" /> Chưa xác minh được người thật</strong>
+                <span>Để rõ vùng mắt và tránh ngược sáng. Chưa ghi công cho người này.</span>
               </div>
             ) : null}
           </div>
@@ -384,6 +384,10 @@ export function GroupAttendanceTab({ onGoToEnrollment }: { onGoToEnrollment?: ()
                 <li key={track.track_id} className={`track-pill status-${track.status}`}>
                   <span>{track.name}</span>
                   {track.is_masked ? <Tag type="teal" size="sm">Khẩu trang</Tag> : null}
+                  {track.status === 'cooldown' ? <span>Vừa chấm, đang chờ</span>
+                    : track.quality_hint ? <span>{track.quality_hint}</span>
+                    : track.status === 'scanning' && track.is_masked
+                      ? <span>Xác nhận {track.frames_collected}/{track.frames_required}</span> : null}
                 </li>
               ))}
             </ul>

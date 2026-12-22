@@ -12,8 +12,11 @@ from PIL import Image
 
 from backend.runtime.app import create_app
 from backend.runtime.assets import MODEL_ID
+from backend.runtime.evidence_queue import MAX_EVIDENCE_BYTES, encode_evidence
+from backend.runtime.frame_updates import FrameUpdates
 from backend.runtime.settings import Settings
 from backend.runtime.store import replace_profile
+from backend.runtime.stream_session import GroupRecognitionSession
 from backend.runtime.vision import Analysis, DetectedFace, Face, FaceBatchResult
 
 
@@ -167,6 +170,87 @@ class MultiFaceTests(unittest.TestCase):
             self.assertTrue(all(ev["camera_id"] == "gate-main" and ev["action"] == "in" for ev in events))
             self.assertTrue(all(ev["has_evidence"] for ev in events))
             self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 10)
+
+    def test_compact_ws_ack_motion_single_event_reset_and_legacy_fallback(self):
+        vision = FakeMultiFaceVision()
+        with TestClient(create_app(self.settings, vision=vision, clock=lambda: self.now)) as client:
+            core = client.app.state.core
+            vec, = self._seed_employees(core.store, 1)
+            core.gallery.refresh()
+            with client.websocket_connect("/api/ws/kiosk") as ws:
+                def frame():
+                    ws.send_bytes(self.jpeg)
+                    return ws.receive_json()
+
+                ws.send_json({"type": "config", "updates": "changes-v1"})
+                self.assertEqual(ws.receive_json()["type"], "ready")
+                self.assertEqual(frame()["tracks"], [])
+                self.assertEqual(frame(), 0)
+                vision.face_specs = [{"x": 160, "y": 80, "vector": vec}]
+                self.assertEqual(frame()["tracks"][0]["status"], "scanning")
+                receipt = frame()
+                self.assertEqual(len(receipt["events"]), 1)
+                self.assertEqual(frame(), 0)
+                vision.face_specs[0]["x"] += 12
+                moved = frame()
+                self.assertEqual(moved["type"], "boxes")
+                self.assertEqual(moved["boxes"][0][0], receipt["tracks"][0]["track_id"])
+                self.assertNotIn("events", moved)
+                vision.face_specs = []
+                self.assertEqual(frame()["tracks"], [])
+                ws.send_json({"type": "reset"})
+                self.assertEqual(ws.receive_json()["type"], "reset_ok")
+                self.assertEqual(frame()["type"], "frame_result")
+                ws.send_json({"type": "config"})
+                self.assertEqual(ws.receive_json()["type"], "ready")
+                for _ in range(2):
+                    self.assertEqual(frame()["type"], "frame_result")
+
+    def test_empty_gap_does_not_carry_votes_to_next_person(self):
+        vision = FakeMultiFaceVision()
+        with TestClient(create_app(self.settings, vision=vision, clock=lambda: self.now)) as client:
+            core = client.app.state.core
+            vec, = self._seed_employees(core.store, 1)
+            core.gallery.refresh()
+            session = GroupRecognitionSession(core, camera_id="browser-kiosk", direction="auto")
+            image = np.full((480, 640, 3), 128, dtype=np.uint8)
+            face = {"x": 160, "y": 80, "vector": vec}
+            vision.face_specs = [face]
+            self.assertEqual(session.process_frame(image, now_mono=1)["tracks"][0]["frames_collected"], 1)
+            vision.face_specs = []
+            self.assertFalse(session.process_frame(image, now_mono=2)["tracks"])
+            vision.face_specs = [face]
+            next_frame = session.process_frame(image, now_mono=17)
+            self.assertEqual(next_frame["tracks"][0]["frames_collected"], 1)
+            self.assertEqual(next_frame["events"], [])
+
+    def test_frame_updates_never_suppress_an_event_or_reuse_state_across_clients(self):
+        channel = FrameUpdates()
+        base = dict(type="frame_result", camera_id="kiosk", frame_size={"width": 320, "height": 240},
+                    tracks=[], events=[])
+        self.assertEqual(channel.encode(base), base)
+        self.assertEqual(channel.encode(base), 0)
+        self.assertEqual(FrameUpdates().encode(base), base)
+        for event_id in ("first", "next"):
+            packet = {**base, "events": [{"event_id": event_id}]}
+            self.assertEqual(channel.encode(packet), packet)
+        self.assertEqual(channel.encode(base), 0)
+
+    def test_individual_and_group_jpeg_budget_preserves_input_and_crop(self):
+        rng = np.random.default_rng(11)
+        raw = rng.integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
+        original = raw.copy()
+        for photo in (Analysis(raw, (), {}).jpeg(), encode_evidence(raw, (50, 1100, 850, 300))):
+            self.assertLessEqual(len(photo), MAX_EVIDENCE_BYTES)
+            with Image.open(BytesIO(photo)) as image:
+                self.assertEqual(image.format, "JPEG")
+                self.assertGreater(min(image.size), 200)
+                image.load()
+        self.assertTrue(np.array_equal(raw, original))
+        with Image.open(BytesIO(encode_evidence(raw, (300, 420, 400, 320)))) as crop:
+            self.assertEqual(crop.size, (280, 280))
+        with Image.open(BytesIO(encode_evidence(original[:80, :96]))) as small:
+            self.assertEqual(small.size, (96, 80))
 
     def test_masked_face_requires_stricter_consensus_and_records_mask_flag(self):
         vision = FakeMultiFaceVision()

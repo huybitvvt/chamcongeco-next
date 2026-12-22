@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { configureCamera } from '../enrollment/camera'
+import { PresenceGate } from '../enrollment/presence'
 import { playCheckinChime } from '../enrollment/overlay'
 import {
+  ApiError,
   buildWebSocketUrl,
   closeKioskSession,
   createKioskSession,
@@ -22,6 +24,8 @@ import type {
 export type TransportMode = 'idle' | 'websocket' | 'http-stream' | 'rtsp-ws' | 'rtsp-poll'
 
 type WsMessage =
+  | 0
+  | { type: 'boxes'; boxes: [number, number, number, number, number, number][] }
   | { type: 'ready' }
   | { type: 'ping' }
   | { type: 'pong' }
@@ -50,6 +54,9 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
   const controllerRef = useRef<AbortController | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const generationRef = useRef(0)
+  const activeUntilRef = useRef(0)
+  const presenceRef = useRef<PresenceGate | null>(null)
+  const visibleTracks = useRef(false)
   const onEventsRef = useRef(onEvents)
   const soundRef = useRef(true)
 
@@ -107,6 +114,9 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
   }, [])
 
   const releaseResources = useCallback(() => {
+    presenceRef.current?.close()
+    presenceRef.current = null
+    visibleTracks.current = false
     controllerRef.current?.abort()
     controllerRef.current = null
     if (wsRef.current) {
@@ -135,6 +145,8 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
   }, [releaseResources])
 
   const handleResult = useCallback((result: GroupFrameResult) => {
+    visibleTracks.current = result.tracks.length > 0
+    if (result.tracks.length) activeUntilRef.current = performance.now() + 3000
     setFrameSize(result.frame_size)
     setTracks(result.tracks)
     setMetrics(result.metrics)
@@ -177,6 +189,29 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
     }
   }, [])
 
+  const handleUpdate = useCallback((msg: WsMessage) => {
+    if (msg === 0 || msg.type === 'boxes') {
+      if (visibleTracks.current) activeUntilRef.current = performance.now() + 3000
+      setError(null)
+      // Don't call handleResult on a delta. That would replay the last
+      // attendance event, chime and thumbnail.
+      if (msg !== 0) {
+        const updates = new Map(msg.boxes.map(([id, top, right, bottom, left, confidence]) =>
+          [id, { location: { top, right, bottom, left }, confidence }] as const))
+        setTracks(before => before.map(track => {
+          const update = updates.get(track.track_id)
+          return update ? { ...track, ...update } : track
+        }))
+      }
+    } else if (msg.type === 'frame_result') handleResult(msg)
+    else if (msg.type === 'error' && msg.detail) setError(msg.detail)
+  }, [handleResult])
+
+  const shouldSend = useCallback((now: number) => {
+    const video = videoRef.current
+    return video && presenceRef.current?.shouldSend(video, now < activeUntilRef.current, now)
+  }, [])
+
   const captureFrameBlob = useCallback(async (): Promise<Blob | null> => {
     const video = videoRef.current
     if (!video || video.readyState < 2 || !video.videoWidth) return null
@@ -192,37 +227,43 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
   }, [])
 
   const startHttpFallback = useCallback(async (generation: number, signal: AbortSignal, dir: GateDirection, live: LivenessMode) => {
-    let created: { session_id: string }
-    try {
-      created = await createKioskSession({ camera_id: 'browser-kiosk', direction: dir, liveness_mode: live }, signal)
-    } catch (err) {
-      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
-      throw err
-    }
-    if (generation !== generationRef.current || signal.aborted) {
-      void closeKioskSession(created.session_id).catch(() => {})
-      return
-    }
-    sessionIdRef.current = created.session_id
+    let retry = 750
     setTransport('http-stream')
     while (generation === generationRef.current && !signal.aborted && streamRef.current?.active) {
       const started = performance.now()
-      try {
-        const blob = await captureFrameBlob()
-        if (!blob || generation !== generationRef.current || signal.aborted) break
-        const result = await sendKioskFrame(created.session_id, blob, signal)
-        if (generation !== generationRef.current || signal.aborted) break
-        handleResult(result)
-      } catch (err) {
-        if (generation !== generationRef.current || signal.aborted) break
-        setError(err instanceof Error ? err.message : 'Mất kết nối tạm thời với máy chủ.')
-        await new Promise(resolve => window.setTimeout(resolve, 750))
+      if (!shouldSend(started)) {
+        await new Promise(resolve => window.setTimeout(resolve, 80))
         continue
       }
-      const wait = Math.max(20, 85 - (performance.now() - started))
+      try {
+        if (!sessionIdRef.current) {
+          const created = await createKioskSession({ camera_id: 'browser-kiosk', direction: dir, liveness_mode: live }, signal)
+          if (generation !== generationRef.current || signal.aborted) {
+            void closeKioskSession(created.session_id).catch(() => {})
+            return
+          }
+          sessionIdRef.current = created.session_id
+        }
+        const sessionId = sessionIdRef.current
+        const blob = await captureFrameBlob()
+        if (!blob || generation !== generationRef.current || signal.aborted) break
+        const result = await sendKioskFrame(sessionId, blob, signal)
+        if (generation !== generationRef.current || signal.aborted) break
+        handleResult(result)
+        retry = 750
+      } catch (err) {
+        if (generation !== generationRef.current || signal.aborted) break
+        if (err instanceof ApiError && [401, 403].includes(err.status)) throw err
+        if (err instanceof ApiError && err.status === 404) sessionIdRef.current = null
+        setError(err instanceof Error ? err.message : 'Mất kết nối tạm thời với máy chủ.')
+        await new Promise(resolve => window.setTimeout(resolve, retry))
+        retry = Math.min(12000, retry * 2)
+        continue
+      }
+      const wait = Math.max(20, 167 - (performance.now() - started))
       await new Promise(resolve => window.setTimeout(resolve, wait))
     }
-  }, [captureFrameBlob, handleResult])
+  }, [captureFrameBlob, handleResult, shouldSend])
 
   const startBrowserStream = useCallback(async (
     generation: number,
@@ -258,6 +299,7 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
         setFrameSize({ width: videoRef.current.videoWidth, height: videoRef.current.videoHeight })
       }
     }
+    presenceRef.current = new PresenceGate()
     setCameraState('active')
 
     // Prefer native WebSocket with 1-in-flight framing; automatically fall back to persistent HTTP session if WS is unavailable.
@@ -271,6 +313,7 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
         ws.onopen = () => {
           ws.send(JSON.stringify({
             type: 'config',
+            updates: 'changes-v1',
             token: getAccessKey() || undefined,
             camera_id: 'browser-kiosk',
             direction: dir,
@@ -278,18 +321,14 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
           }))
         }
         ws.onmessage = event => {
-          if (generation !== generationRef.current) return
+          if (generation !== generationRef.current || wsRef.current !== ws) return
           try {
             const msg = JSON.parse(String(event.data)) as WsMessage
-            if (msg.type === 'ready') {
+            if (msg !== 0 && msg.type === 'ready') {
               window.clearTimeout(timeout)
               setTransport('websocket')
               finish(true)
-            } else if (msg.type === 'frame_result') {
-              handleResult(msg)
-            } else if (msg.type === 'error' && msg.detail) {
-              setError(msg.detail)
-            }
+            } else handleUpdate(msg)
           } catch { /* ignore malformed message */ }
         }
         ws.onerror = () => { window.clearTimeout(timeout); finish(false) }
@@ -310,30 +349,46 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
     // 1-in-flight WebSocket frame loop prevents buffer bloat under slow links.
     const ws = wsRef.current!
     let waitingReply = false
+    let sentAt = -1000
     const previousHandler = ws.onmessage
     ws.onmessage = event => {
       waitingReply = false
       previousHandler?.call(ws, event)
     }
     while (generation === generationRef.current && !controller.signal.aborted && ws.readyState === WebSocket.OPEN) {
-      if (!waitingReply) {
+      const now = performance.now()
+      if (waitingReply && now - sentAt > 10000) break
+      if (!waitingReply && shouldSend(now)) {
         const blob = await captureFrameBlob()
         if (blob && ws.readyState === WebSocket.OPEN && generation === generationRef.current) {
+          const buffer = await blob.arrayBuffer()
+          if (ws.readyState !== WebSocket.OPEN || controller.signal.aborted) break
+          sentAt = performance.now()
           waitingReply = true
-          ws.send(await blob.arrayBuffer())
+          ws.send(buffer)
         }
       }
       await new Promise(resolve => window.setTimeout(resolve, 35))
     }
-  }, [captureFrameBlob, handleResult, refreshDevices, startHttpFallback])
+    if (generation !== generationRef.current || controller.signal.aborted) return
+    ws.close()
+    wsRef.current = null
+    setError('Mất kết nối trực tiếp. Đang nối lại phiên chấm công…')
+    await startHttpFallback(generation, controller.signal, dir, live)
+  }, [captureFrameBlob, handleUpdate, refreshDevices, shouldSend, startHttpFallback])
 
   const startRtspStream = useCallback(async (cameraId: string, generation: number, controller: AbortController) => {
     setCameraState('active')
     setTransport('rtsp-ws')
-    try {
-      const ws = new WebSocket(buildWebSocketUrl(`/api/ws/cameras/${encodeURIComponent(cameraId)}`))
+    let reconnect = 0
+    const connect = () => {
+      if (generation !== generationRef.current || controller.signal.aborted) return
+      const ws = new WebSocket(buildWebSocketUrl(`/api/ws/cameras/${encodeURIComponent(cameraId)}?updates=changes-v1`))
       wsRef.current = ws
       ws.onopen = () => {
+        if (generation !== generationRef.current || controller.signal.aborted) { ws.close(); return }
+        reconnect = 0
+        setTransport('rtsp-ws')
         const key = getAccessKey()
         if (key) ws.send(JSON.stringify({ type: 'auth', token: key }))
       }
@@ -341,11 +396,18 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
         if (generation !== generationRef.current) return
         try {
           const msg = JSON.parse(String(event.data)) as WsMessage
-          if (msg.type === 'frame_result') handleResult(msg)
-          else if (msg.type === 'error' && msg.detail) setError(msg.detail)
+          handleUpdate(msg)
         } catch { /* ignore */ }
       }
       ws.onerror = () => { if (generation === generationRef.current) setTransport('rtsp-poll') }
+      ws.onclose = () => {
+        if (generation !== generationRef.current || controller.signal.aborted) return
+        setTransport('rtsp-poll')
+        window.setTimeout(connect, Math.min(15000, 1000 * 2 ** reconnect++))
+      }
+    }
+    try {
+      connect()
     } catch {
       setTransport('rtsp-poll')
     }
@@ -363,15 +425,16 @@ export function useGroupAttendance({ enabled, onEvents }: UseGroupAttendanceOpti
         await new Promise(resolve => window.setTimeout(resolve, 1000))
         continue
       }
-      await new Promise(resolve => window.setTimeout(resolve, 120))
+      await new Promise(resolve => window.setTimeout(resolve, performance.now() < activeUntilRef.current ? 200 : 1000))
     }
-  }, [handleResult])
+  }, [handleUpdate])
 
   const start = useCallback(async () => {
     if (!enabled) return
     stop()
     const generation = generationRef.current
     const controller = new AbortController()
+    activeUntilRef.current = performance.now() + 3000
     controllerRef.current = controller
     setCameraState('requesting')
     setError(null)

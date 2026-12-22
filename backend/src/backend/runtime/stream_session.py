@@ -18,6 +18,9 @@ QUALITY_HINTS = {
     "face_dark": "Thiếu sáng",
     "face_bright": "Ngược sáng",
     "face_pose": "Nhìn thẳng hơn",
+    "masked_unknown": "Chưa khớp danh tính. Nhìn thẳng hoặc bổ sung ảnh đeo khẩu trang.",
+    "pad_failed": "Chưa xác minh được người thật. Tránh ngược sáng và để rõ vùng mắt.",
+    "save_failed": "Chưa ghi công. Đang thử lại.",
 }
 
 
@@ -73,6 +76,12 @@ class GroupRecognitionSession:
         """Run fast detection + tracking + slow batched evaluation on one BGR frame."""
         with self._lock:
             now = monotonic() if now_mono is None else now_mono
+            # A quiet kiosk can pause uploads after an empty frame. Don't
+            # associate the next person with a lost track's votes or receipt.
+            if now - self.last_activity >= 3 and self.tracker.tracks and all(
+                track.lost_frames > 0 for track in self.tracker.tracks
+            ):
+                self.tracker.reset()
             self.last_activity = now
             t_start = perf_counter()
             height, width = image.shape[:2]
@@ -115,6 +124,11 @@ class GroupRecognitionSession:
                 mean_vectors: list[np.ndarray] = []
                 thresholds: list[float] = []
                 for (track, _det, _q), res in zip(selected, batch_results, strict=True):
+                    if track.is_masked != res.is_masked:
+                        track.votes.clear()
+                        track.embeddings.clear()
+                        track.unknown_attempts = 0
+                        track.employee_id = None
                     track.is_masked = res.is_masked
                     track.mask_score = res.mask_score
                     track.liveness_score = res.liveness_score
@@ -128,16 +142,18 @@ class GroupRecognitionSession:
                     ):
                         pad_failed = True
                     if pad_failed:
+                        track.quality_issue = "pad_failed"
+                        track.votes.clear()
+                        track.embeddings.clear()
                         track.spoof_strikes += 1
                         limit = 1 if self.liveness_mode == "strict" else 2
                         if track.spoof_strikes >= limit:
                             track.status = "spoof"
-                            track.votes.clear()
-                            track.embeddings.clear()
                             track.next_eval_time = now + 2.0
                         continue
 
                     track.spoof_strikes = 0
+                    track.status = "scanning"
                     track.embeddings.append(res.embedding)
                     if len(track.embeddings) > 5:
                         track.embeddings.pop(0)
@@ -162,16 +178,19 @@ class GroupRecognitionSession:
                         track.distance = round(distance, 4) if distance is not None else None
                         if emp_id is None:
                             track.unknown_attempts += 1
+                            track.votes.clear()
                             if track.unknown_attempts >= 3:
                                 track.status = "unknown"
                                 track.name = "Chưa nhận diện"
+                                if track.is_masked:
+                                    track.quality_issue = "masked_unknown"
                                 track.next_eval_time = now + 1.0
                             continue
 
                         track.unknown_attempts = 0
+                        if track.employee_id != emp_id:
+                            track.votes.clear()
                         track.votes.append(emp_id)
-                        if len(track.votes) > 6:
-                            track.votes.pop(0)
                         required = (
                             self.settings.masked_consensus_frames
                             if track.is_masked
@@ -208,6 +227,8 @@ class GroupRecognitionSession:
                                         }
                                     )
                             except AppError:
+                                track.quality_issue = "save_failed"
+                                track.votes.clear()
                                 track.next_eval_time = now + 1.0
 
                 batch_ms = (perf_counter() - t_batch) * 1000.0

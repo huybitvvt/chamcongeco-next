@@ -2,7 +2,7 @@
 
 Nhánh `deploy/render-handover-20261222` gồm giao diện, API chấm công cá nhân và nhóm, quản lý camera RTSP, tích hợp ERP và đồng bộ vector theo phiên bản. `main` là nhánh riêng. Hai dịch vụ dùng chế độ deploy thủ công.
 
-**Chỉ dùng dữ liệu thử.** Khi `STORAGE_BACKEND=sqlite`, ảnh, hồ sơ, cấu hình camera, webhook và lịch sử công nằm trên đĩa tạm. Render Free có thể mất toàn bộ dữ liệu này khi ngủ, restart hoặc deploy lại. Mọi thay đổi quan trọng phải chờ kết nối kho lưu trữ bền vững. Không đưa ảnh nhân viên thật vào môi trường này.
+**Chỉ dùng dữ liệu thử.** Với `STORAGE_BACKEND=sqlite`, hồ sơ, vector, lịch sử công, liên kết ảnh, camera và webhook có thể mất khi Render Free ngủ, khởi động lại hoặc triển khai lại. Ảnh đã tải thành công lên CloudFly vẫn còn sau khi mất SQLite. Không thể khôi phục bảng công chỉ từ ảnh.
 
 ## Mở ứng dụng
 
@@ -17,12 +17,23 @@ Nhánh `deploy/render-handover-20261222` gồm giao diện, API chấm công cá
 - Đặt `FACE_CORS_ORIGINS` trên API đúng bằng URL giao diện, không có dấu gạch chéo cuối. Giữ `APP_ENV=production` để luôn yêu cầu mã truy cập.
 - `render.yaml` là mẫu tạo mới. Không chạy lại Blueprint nếu hai dịch vụ đã có. Muốn cập nhật, kiểm tra commit trên đúng nhánh rồi chọn **Manual Deploy** cho từng dịch vụ.
 
+## Ảnh minh chứng trên CloudFly
+
+- Trên **Web Service → Environment**, đặt `FACE_PHOTO_BACKEND=cloudfly`, `CLOUDFLY_BUCKET=chamcongeco-photos` cùng hai biến bí mật `CLOUDFLY_ACCESS_KEY_ID` và `CLOUDFLY_SECRET_ACCESS_KEY`. Giữ khóa ở backend. Ưu tiên khóa riêng cho ứng dụng. Endpoint HTTPS là `s3.cloudfly.vn`. Bản mẫu Blueprint chưa có khóa, mặc định `auto` dùng đĩa cục bộ với SQLite.
+- Giữ bucket riêng tư, ACL chỉ có chủ sở hữu và không gắn bucket policy. API kiểm tra quyền khi khởi động và trước mỗi lần ghi. Nếu API không khởi động, kiểm tra khóa, quyền đọc ACL, quyền đọc chính sách và kết nối CloudFly. Không mở quyền công khai để xử lý lỗi.
+- Mở `/api/system/capabilities` bằng phiên đã xác thực để xem `photo_backend`. Giá trị mong đợi là `cloudfly`. Tệp JPEG nằm ở `YYYY-MM-DD/single|group/in|out|punch/UUID.jpg`. Địa chỉ `s3://` trong cơ sở dữ liệu chỉ là tham chiếu nội bộ. Xem ảnh bằng tài khoản CloudFly được phân quyền.
+- Khi lỗi lưu ảnh cá nhân, API trả 503 và giữ lượt chờ. Gửi lại cùng UUID trước khi hết hạn để giữ ảnh đầu tiên. Luồng nhóm ghi công trước, tải ảnh qua hàng đợi. Kiểm tra `evidence_queue.failed` và `dropped` để phát hiện thiếu ảnh. Lượt nhóm đã ghi vẫn có thể thiếu ảnh nếu mạng lỗi hoặc dịch vụ dừng. Lập lịch sao lưu và xóa ảnh theo quy định của đơn vị.
+
+## Theo dõi API
+
+Trong UptimeRobot, chọn **HTTP / website monitoring**, nhập `https://chamcongeco-api.onrender.com/healthz`, đặt 5 phút, giữ vị trí mặc định và chọn người nhận cảnh báo. Không nhập khóa. Endpoint hỗ trợ HEAD và GET, chỉ kiểm tra tiến trình HTTP. Dùng `/readyz` để kiểm tra thêm mô hình và cơ sở dữ liệu. Giám sát không bảo đảm máy chủ luôn chạy hoặc giữ được SQLite.
+
 ## Khi có Supabase
 
 1. Người phụ trách Supabase kiểm tra schema, quyền và backup. Nếu dùng chung với ứng dụng khác, đặc biệt kiểm tra `public.employees`, `public.attendance`, trigger, RPC và các lệnh thu hồi quyền. Dừng nếu xung đột. Không chạy script khởi tạo vào bảng nhân sự hiện hữu.
-2. Trong schema dành cho ứng dụng này, theo [hướng dẫn chuyển đổi](MIGRATION.md). Dự án trống chạy các tệp trong `backend/supabase/` theo thứ tự `schema.sql` → `003_runtime.sql` → `004_multiface_erp.sql` → `005_gallery_sync.sql`. Kiểm tra RPC phiên bản trả về đúng một trường `revision` khi không có thay đổi.
+2. Trong schema dành cho ứng dụng này, theo [hướng dẫn chuyển đổi](MIGRATION.md). Dự án trống chạy các tệp trong `backend/supabase/` theo thứ tự `schema.sql` → `003_runtime.sql` → `004_multiface_erp.sql` → `005_gallery_sync.sql` → `006_cloudfly_evidence.sql`. Kiểm tra RPC phiên bản trả về đúng một trường `revision` khi không có thay đổi.
 3. Trong **Environment** của API, thêm `SUPABASE_URL`, `SUPABASE_SECRET_KEY` phía máy chủ và chuyển `STORAGE_BACKEND` thành `supabase` trong cùng một lần lưu. Deploy lại API. Chuyển cấu hình không sao chép dữ liệu SQLite tạm.
-4. Ở chế độ Supabase, backend kiểm tra hoặc tạo bucket riêng tư `attendance-photos` trong Supabase Storage. CloudFly chưa gắn vào ứng dụng. RPC xác nhận công đang kiểm tra ảnh trong `storage.objects`. Không điền khóa S3 vào biến Supabase.
+4. Giữ `FACE_PHOTO_BACKEND=cloudfly` cùng các biến CloudFly khi chuyển database. Backend ghi biên nhận sau khi kiểm tra ảnh trên S3. RPC kiểm tra biên nhận trước khi xác nhận công cá nhân. Nếu chọn `auto` với Supabase, backend dùng bucket riêng tư `attendance-photos` trong Supabase Storage và RPC kiểm tra `storage.objects`.
 5. Thử đăng ký hồ sơ có đồng ý, vào/ra, gửi lại cùng UUID và kiểm tra kết quả sau khi restart. Kiểm tra ảnh riêng tư, thu hồi quyền nhân viên và phân quyền trạm. Sao lưu cả DB lẫn ảnh.
 
 ## Giới hạn nghiệm thu

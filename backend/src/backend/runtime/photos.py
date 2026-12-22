@@ -20,6 +20,8 @@ def object_path(request: dict) -> str:
 
 
 class LocalPhotos:
+    backend = "local"
+
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -64,6 +66,8 @@ class LocalPhotos:
 
 
 class SupabasePhotos:
+    backend = "supabase"
+
     def __init__(self, client: httpx.Client):
         self.client = client
 

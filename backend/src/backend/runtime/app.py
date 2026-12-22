@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException
 from backend.logging_config import configure_logging
 
 from .errors import AppError
+from .cloudfly import CloudFlyPhotos
 from .photos import LocalPhotos, SupabasePhotos
 from .quality import quality_policy
 from .schemas import (
@@ -96,7 +97,8 @@ def build_core(settings, *, vision=None, store=None, photos=None, clock=None, ca
                 pending_timeout=settings.pending_timeout_seconds,
                 group_cooldown=settings.group_cooldown_seconds,
             )
-            photos = photos or SupabasePhotos(client)
+            if settings.photo_backend == "auto":
+                photos = photos or SupabasePhotos(client)
         else:
             store = SqliteStore(
                 settings.data_dir / "attendance.sqlite3",
@@ -104,6 +106,9 @@ def build_core(settings, *, vision=None, store=None, photos=None, clock=None, ca
                 pending_timeout=settings.pending_timeout_seconds,
                 group_cooldown=settings.group_cooldown_seconds,
             )
+    if photos is None and settings.photo_backend == "cloudfly":
+        record = store.record_cloudfly_receipt if isinstance(store, SupabaseStore) else None
+        photos = CloudFlyPhotos(settings, record=record)
     photos = photos or LocalPhotos(settings.data_dir / "photos")
     return AttendanceApplication(
         settings, store, photos, vision or Vision(settings), clock, capture_factory=capture_factory

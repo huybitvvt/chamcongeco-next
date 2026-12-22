@@ -29,6 +29,7 @@ try {
   const migration = await readFile(new URL('../backend/supabase/003_runtime.sql', import.meta.url), 'utf8')
   const migrationV4 = await readFile(new URL('../backend/supabase/004_multiface_erp.sql', import.meta.url), 'utf8')
   const migrationV5 = await readFile(new URL('../backend/supabase/005_gallery_sync.sql', import.meta.url), 'utf8')
+  const migrationV6 = await readFile(new URL('../backend/supabase/006_cloudfly_evidence.sql', import.meta.url), 'utf8')
   await db.exec(base)
   await db.exec(migration)
   await db.exec(migration)
@@ -39,6 +40,8 @@ try {
   await db.exec('reset role')
   await db.exec(migrationV5)
   await db.exec(migrationV5)
+  await db.exec(migrationV6)
+  await db.exec(migrationV6)
   await db.exec('set role service_role')
   const initial = await gallery()
   check(initial.employees[0].templates, [Array(512).fill(0.1)])
@@ -125,11 +128,29 @@ try {
   }])
   check(enrolled.face_profiles['dlib-v1'], [])
   check((await gallery()).employees.find(e => e.employee_id === 'HR1').templates.length, 1)
+  const cloudId = randomUUID()
+  const cloud = await reserve(cloudId, '2026-11-14T09:00:00+07:00', 'in', 'emp_002')
+  check(cloud.status, 'pending')
+  const key = `s3://test-photos/${day}/single/in/${cloudId}.jpg`
+  check((await complete(cloudId, key)).error.code, 'photo_required')
+  await db.query('insert into cloudfly_evidence(request_id,photo_path,etag,size_bytes) values($1,$2,$3,$4)', [cloudId, key, 'stub-etag', 211])
+  check((await complete(cloudId, key.replace('test-photos', 'another-bucket'))).error.code, 'photo_required')
+  check((await complete(cloudId, key)).status, 'confirmed')
+  check((await complete(cloudId, key)).status, 'confirmed')
+  check(await scalar("select checkin_photo as value from attendance where employee_id='emp_002'"), key)
+  const invalidId = randomUUID()
+  await reserve(invalidId, '2026-11-14T10:00:00+07:00', 'out', 'emp_002')
+  const wrongPath = key.replace('single/in', 'group/out').replace(cloudId, invalidId)
+  await db.query('insert into cloudfly_evidence(request_id,photo_path,etag,size_bytes) values($1,$2,$3,$4)', [invalidId, wrongPath, 'stub-etag', 211])
+  check((await complete(invalidId, wrongPath)).error.code, 'photo_required')
   await db.exec('reset role; begin; truncate public.employees cascade')
   check((await gallery(noProfile.revision)).employees, [])
   await db.exec('rollback; set role authenticated')
+  await assert.rejects(() => db.query('select * from public.cloudfly_evidence'), /permission denied/); checks++
+  check(await scalar("select has_table_privilege('authenticated','public.cloudfly_evidence','INSERT') as value"), false)
   await assert.rejects(() => gallery(), /permission denied/); checks++
   await db.exec('reset role; set role anon')
+  check(await scalar("select has_table_privilege('anon','public.cloudfly_evidence','INSERT') as value"), false)
   await assert.rejects(() => gallery(), /permission denied/); checks++
   await assert.rejects(() => db.query('select * from public.attendance_gallery_state'), /permission denied/); checks++
   await assert.rejects(() => db.query('select * from public.employees'), /permission denied/); checks++

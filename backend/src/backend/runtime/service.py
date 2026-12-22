@@ -66,6 +66,7 @@ class AttendanceApplication:
         }
         return {
             "model_profile": self.settings.model_profile,
+            "photo_backend": getattr(self.photos, "backend", "local"),
             "model_id": self.vision.model_id,
             "providers": list(getattr(self.vision, "active_providers", ["CPUExecutionProvider"])),
             "mask_detector_ready": getattr(self.vision, "mask_detector", None) is not None,

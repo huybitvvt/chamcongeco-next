@@ -197,6 +197,15 @@ class SupabaseStore:
             payload={"p_request_id": request_id, "p_now": now.isoformat(), "p_timeout": self.pending_timeout},
         )
 
+    def record_cloudfly_receipt(self, request_id, path, etag, size):
+        # Only the backend can attest an S3 HEAD. Retries retain the first receipt.
+        self._call(
+            "POST",
+            "cloudfly_evidence",
+            payload={"request_id": request_id, "photo_path": path, "etag": etag, "size_bytes": size},
+            extra_headers={"Prefer": "resolution=ignore-duplicates,return=minimal"},
+        )
+
     def complete(self, request_id, photo_path):
         return self._call(
             "POST", "rpc/complete_attendance_request", payload={"p_request_id": request_id, "p_photo_path": photo_path}

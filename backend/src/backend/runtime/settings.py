@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
+import re
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -12,6 +13,10 @@ class Settings:
     environment: str = "development"
     log_level: str = "INFO"
     storage_backend: str = "sqlite"
+    photo_backend: str = "auto"
+    cloudfly_bucket: str = ""
+    cloudfly_access_key_id: str = field(default="", repr=False)
+    cloudfly_secret_access_key: str = field(default="", repr=False)
     data_dir: Path = field(default_factory=lambda: ROOT / "data" / "runtime")
     model_dir: Path = field(default_factory=lambda: ROOT / "models")
     engine: str = "insightface"
@@ -69,6 +74,13 @@ class Settings:
             raise ValueError("FACE_LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL")
         if self.storage_backend not in {"sqlite", "supabase"}:
             raise ValueError("STORAGE_BACKEND must be sqlite or supabase; import CSV first")
+        if self.photo_backend not in {"auto", "cloudfly"}:
+            raise ValueError("FACE_PHOTO_BACKEND must be auto or cloudfly")
+        if self.photo_backend == "cloudfly":
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", self.cloudfly_bucket):
+                raise ValueError("Set CLOUDFLY_BUCKET to a private bucket name (letters, digits and hyphens)")
+            if not self.cloudfly_access_key_id.strip() or not self.cloudfly_secret_access_key.strip():
+                raise ValueError("CloudFly requires CLOUDFLY_ACCESS_KEY_ID and CLOUDFLY_SECRET_ACCESS_KEY")
         if self.engine not in {"insightface", "dlib"}:
             raise ValueError("FACE_ENGINE must be insightface or dlib")
         if self.model_profile not in {"fast", "balanced", "lvface_t", "max_mask"}:
@@ -147,6 +159,10 @@ class Settings:
             environment=value("APP_ENV", d.environment),
             log_level=value("FACE_LOG_LEVEL", d.log_level).upper(),
             storage_backend=value("STORAGE_BACKEND", d.storage_backend),
+            photo_backend=value("FACE_PHOTO_BACKEND", d.photo_backend),
+            cloudfly_bucket=value("CLOUDFLY_BUCKET", d.cloudfly_bucket),
+            cloudfly_access_key_id=value("CLOUDFLY_ACCESS_KEY_ID", d.cloudfly_access_key_id),
+            cloudfly_secret_access_key=value("CLOUDFLY_SECRET_ACCESS_KEY", d.cloudfly_secret_access_key),
             data_dir=value("FACE_DATA_DIR", d.data_dir, Path),
             model_dir=value("FACE_MODEL_DIR", d.model_dir, Path),
             engine=value("FACE_ENGINE", d.engine),

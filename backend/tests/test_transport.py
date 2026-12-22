@@ -2,15 +2,95 @@ from datetime import datetime
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
+from botocore.exceptions import ClientError
 
+from backend.runtime.cloudfly import CloudFlyPhotos
 from backend.runtime.errors import AppError
 from backend.runtime.gallery import Gallery
 from backend.runtime.photos import BUCKET, SupabasePhotos
+from backend.runtime.settings import Settings
 from backend.runtime.supabase import SupabaseStore
+
+
+class CloudFlyTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Settings(
+            photo_backend="cloudfly", cloudfly_bucket="test-photos",
+            cloudfly_access_key_id="fixture-access", cloudfly_secret_access_key="fixture-secret",
+        )
+        self.request = dict(
+            request_id=str(uuid4()), employee_id="emp_001", attendance_date="2026-12-22",
+            action="in", occurred_at="2026-12-22T08:00:00+07:00",
+        )
+        self.record = Mock()
+        with patch("backend.runtime.cloudfly.get_session") as session:
+            self.photos = CloudFlyPhotos(self.settings, record=self.record)
+        self.s3 = session.return_value.create_client.return_value
+        self.s3.get_bucket_acl.return_value = {
+            "Owner": {"ID": "owner"}, "Grants": [{"Grantee": {"ID": "owner"}}],
+        }
+        self.s3.get_bucket_policy.side_effect = self.failure("NoSuchBucketPolicy", 404)
+        self.s3.put_object.return_value = {"ETag": "tag1"}
+        self.s3.head_object.side_effect = lambda **_: {
+            "ETag": "tag1", "ContentLength": 3, "ContentType": "image/jpeg",
+            "Metadata": self.s3.put_object.call_args_list[0].kwargs["Metadata"],
+        }
+
+    @staticmethod
+    def failure(code, status):
+        return ClientError({"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "S3")
+
+    def test_requires_credentials_and_redacts_them(self):
+        with self.assertRaises(ValueError):
+            Settings(photo_backend="cloudfly", cloudfly_bucket="test-photos")
+        self.assertNotIn("fixture-", repr(self.settings))
+        with self.assertRaises(ValueError):
+            Settings(photo_backend="cloudfly", cloudfly_bucket="../invalid")
+
+    def test_owner_only_acl_and_no_policy_required_even_after_startup(self):
+        self.photos.initialize()
+        self.s3.get_bucket_policy.side_effect = None
+        with self.assertRaises(AppError):
+            self.photos.initialize()
+        self.s3.get_bucket_policy.side_effect = self.failure("NoSuchBucketPolicy", 404)
+        self.s3.get_bucket_acl.return_value["Grants"].append({"Grantee": {"URI": "AllUsers"}})
+        with self.assertRaises(AppError):
+            self.photos.save(self.request, b"jpg")
+        self.s3.put_object.assert_not_called()
+
+    def test_conditional_write_checks_identity_and_records_first_frame(self):
+        path = self.photos.save(self.request, b"jpg")
+        self.assertEqual(path, f"s3://test-photos/2026-12-22/single/in/{self.request['request_id']}.jpg")
+        args = self.s3.put_object.call_args.kwargs
+        self.assertEqual((args["ACL"], args["IfNoneMatch"], args["ContentType"]), ("private", "*", "image/jpeg"))
+        self.assertNotIn(self.request["employee_id"], str(args))
+        self.record.assert_called_once_with(self.request["request_id"], path, "tag1", 3)
+        self.s3.put_object.side_effect = self.failure("PreconditionFailed", 412)
+        self.assertEqual(self.photos.save(self.request, b"new frame"), path)
+        with self.assertRaises(AppError):
+            self.photos.save({**self.request, "employee_id": "someone_else"}, b"jpg")
+        self.assertEqual(self.record.call_count, 2)
+
+    def test_group_uses_event_path_without_single_receipt(self):
+        path = self.photos.save({**self.request, "group": True}, b"jpg")
+        self.assertIn("/group/in/", path)
+        self.record.assert_not_called()
+
+    def test_unverified_uploads_never_complete(self):
+        with self.assertRaises(AppError):
+            self.photos.save(self.request, b"wrong size")
+        self.s3.head_object.side_effect = self.failure("Forbidden", 403)
+        with self.assertRaises(AppError):
+            self.photos.save(self.request, b"jpg")
+        self.s3.put_object.side_effect = self.failure("AccessDenied", 403)
+        with self.assertRaises(AppError) as err:
+            self.photos.save(self.request, b"jpg")
+        self.assertEqual(err.exception.status, 503)
+        self.record.assert_not_called()
 
 
 class TransportTests(unittest.TestCase):
@@ -22,6 +102,22 @@ class TransportTests(unittest.TestCase):
         )
         self.addCleanup(client.close)
         return client
+
+    def test_supabase_cloudfly_receipt_uses_insert_only_with_verified_metadata(self):
+        request_id = str(uuid4())
+        path = f"s3://test-photos/2026-12-22/single/in/{request_id}.jpg"
+
+        def handler(request):
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.url.path, "/rest/v1/cloudfly_evidence")
+            self.assertEqual(request.headers["prefer"], "resolution=ignore-duplicates,return=minimal")
+            self.assertEqual(
+                json.loads(request.content),
+                {"request_id": request_id, "photo_path": path, "etag": "tag1", "size_bytes": 123},
+            )
+            return httpx.Response(201)
+
+        SupabaseStore(self.client(handler)).record_cloudfly_receipt(request_id, path, "tag1", 123)
 
     def test_write_timeout_is_not_automatically_retried_or_leaked(self):
         calls = []

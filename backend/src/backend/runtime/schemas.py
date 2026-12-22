@@ -102,6 +102,7 @@ class OutboxSummary(PublicModel):
 
 
 class SystemCapabilities(PublicModel):
+    photo_backend: Literal["local", "supabase", "cloudfly"]
     model_profile: Literal["fast", "balanced", "lvface_t", "max_mask"]
     model_id: str
     providers: list[str]

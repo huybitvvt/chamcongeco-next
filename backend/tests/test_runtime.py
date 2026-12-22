@@ -326,6 +326,36 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.punch(key).json()["status"], "confirmed")
         self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 1)
 
+    def test_cloudfly_outage_leaves_pending_without_disk_fallback(self):
+        self.enroll()
+        settings = replace(
+            self.settings, photo_backend="cloudfly", cloudfly_bucket="test-photos",
+            cloudfly_access_key_id="fixture-access", cloudfly_secret_access_key="fixture-secret",
+        )
+        key = str(uuid4())
+        with patch("backend.runtime.cloudfly.get_session") as session:
+            s3 = session.return_value.create_client.return_value
+            s3.get_bucket_acl.return_value = {
+                "Owner": {"ID": "owner"}, "Grants": [{"Grantee": {"ID": "owner"}}],
+            }
+            from botocore.exceptions import ClientError
+            s3.get_bucket_policy.side_effect = ClientError({"Error": {"Code": "NoSuchBucketPolicy"}}, "BucketPolicy")
+            with TestClient(create_app(settings, vision=self.vision, clock=lambda: self.now)) as client:
+                self.assertEqual(client.get("/api/system/capabilities").json()["photo_backend"], "cloudfly")
+                s3.put_object.side_effect = ClientError({"ResponseMetadata": {"HTTPStatusCode": 403}}, "PutObject")
+                self.assertEqual(self.punch(key, client=client).status_code, 503)
+                self.assertEqual(client.app.state.core.request_status(key)["status"], "pending")
+                self.assertEqual(list(self.settings.data_dir.rglob("*.jpg")), [])
+                s3.put_object.side_effect = None
+                s3.put_object.return_value = {"ETag": "tag1"}
+                s3.head_object.side_effect = lambda **_: {
+                    "ETag": "tag1", "ContentLength": len(s3.put_object.call_args.kwargs["Body"]),
+                    "ContentType": "image/jpeg", "Metadata": s3.put_object.call_args.kwargs["Metadata"],
+                }
+                self.assertEqual(self.punch(key, client=client).json()["status"], "confirmed")
+                self.assertEqual(self.punch(key, client=client).json()["replayed"], True)
+                self.assertEqual(s3.put_object.call_count, 2)
+
     def test_db_failure_after_photo_does_not_replace_evidence_on_retry(self):
         self.enroll()
         key = str(uuid4())

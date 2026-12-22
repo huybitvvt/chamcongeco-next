@@ -115,6 +115,7 @@ class EvidenceQueue:
                 path = self.photos.save(
                     {
                         "request_id": job.event_id,
+                        "group": True,
                         "employee_id": job.employee_id,
                         "attendance_date": job.attendance_date,
                         "action": action_segment,

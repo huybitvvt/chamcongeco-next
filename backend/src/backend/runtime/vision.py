@@ -31,6 +31,8 @@ ALIGNMENT = np.array(
 class Face:
     location: tuple[int, int, int, int]
     embedding: np.ndarray | None = None
+    is_masked: bool = False
+    liveness_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -541,14 +543,24 @@ class Vision:
             top, right, bottom, left = _box_location(image, box)
             roi = image[top:bottom, left:right]
             quality = timed("quality", lambda: check_quality(roi, self.settings))
+            candidate = DetectedFace((top, right, bottom, left), box, 1.0, landmarks)
+            masked = False
+            if self.mask_detector is not None and self.settings.engine != "dlib":
+                masked = timed("mask", lambda: self._detect_masks_batch(image, [candidate])[0][0])
+            score = None
             if liveness:
                 score = timed("pad", lambda: self.liveness_score(image, box))
                 if score < self.settings.liveness_threshold:
+                    if masked:
+                        raise AppError(
+                            "spoof_detected", "Chưa xác minh được người thật khi đeo khẩu trang. "
+                            "Nhìn thẳng, tránh ngược sáng và để rõ vùng mắt.", 403
+                        )
                     raise AppError(
                         "spoof_detected", "Chưa xác minh được khuôn mặt thật. Không dùng ảnh hoặc màn hình.", 403
                     )
             embedding = timed("embedding", lambda: self._embedding(image, box, landmarks))
-            return Analysis(image, (Face((top, right, bottom, left), embedding),), stages, quality)
+            return Analysis(image, (Face(candidate.location, embedding, masked, score),), stages, quality)
         finally:
             self._lock.release()
             logger.info("vision_completed | stages_ms=%s", stages)

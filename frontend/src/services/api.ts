@@ -67,7 +67,7 @@ async function rawRequest(path: string, options: RequestInit = {}, timeoutMs = 1
       const body = await response.json() as { detail?: unknown; code?: string; image_index?: number }
       if (typeof body.detail === 'string') message = body.detail
       code = body.code ?? ''
-      if (Number.isInteger(body.image_index) && body.image_index! >= 0 && body.image_index! < 5) imageIndex = body.image_index!
+      if (Number.isInteger(body.image_index) && body.image_index! >= 0 && body.image_index! < 6) imageIndex = body.image_index!
     } catch { /* Keep the HTTP fallback for non-JSON proxy errors. */ }
     if (response.status === 401 && path !== '/api/session') window.dispatchEvent(new Event('attendly:authentication-required'))
     throw new ApiError(message, response.status, code, imageIndex)
@@ -97,11 +97,11 @@ export function validateEnrollmentPhoto(image: File, pose: PoseId, signal: Abort
   return request<EnrollmentValidation>('/api/enrollment/validate', { method: 'POST', body, signal }, 10_000)
 }
 
-export function enrollEmployee(name: string, images: File[], employeeId?: string, signal?: AbortSignal, poses?: readonly string[]): Promise<EmployeeCreated> {
+export function enrollEmployee(name: string, images: File[], employeeId?: string, signal?: AbortSignal, poses?: readonly string[], guided = !!poses): Promise<EmployeeCreated> {
   const body = new FormData()
   body.append('name', name)
   body.append('consent', 'true')
-  body.append('capture_mode', poses ? 'guided' : 'upload')
+  body.append('capture_mode', guided ? 'guided' : 'upload')
   if (poses) body.append('pose_labels', JSON.stringify(poses))
   images.forEach(image => body.append('image', image))
   return request<EmployeeCreated>(employeeId ? `/api/employees/${encodeURIComponent(employeeId)}/face` : '/api/employees', {

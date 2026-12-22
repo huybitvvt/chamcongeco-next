@@ -19,7 +19,9 @@ def _open_capture(source_type: str, source_url: str):
         source = int(source_url) if source_url.strip().isdigit() else 0
         cap = cv2.VideoCapture(source)
     else:
-        cap = cv2.VideoCapture(source_url, cv2.CAP_FFMPEG)
+        cap = cv2.VideoCapture(source_url, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 6000,
+        ])
     try:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     except Exception:
@@ -99,13 +101,14 @@ class CameraWorker:
         config: dict,
         *,
         capture_factory: Callable[[str, str], object] = _open_capture,
-        target_fps: float = 15.0,
+        target_fps: float = 6.0,
     ):
         self.core = core
         self.config = dict(config)
         self.camera_id: str = config["camera_id"]
         self._capture_factory = capture_factory
         self._min_interval = 1.0 / max(1.0, target_fps)
+        self._active_until = 0.0
         self._session = GroupRecognitionSession(
             core,
             camera_id=self.camera_id,
@@ -117,6 +120,7 @@ class CameraWorker:
         self._thread: Thread | None = None
         self._subscribers: set[Queue] = set()
         self._latest_jpeg: bytes | None = None
+        self._latest_frame: np.ndarray | None = None
         self._latest_result: dict | None = None
         self._state = "stopped"
         self._last_error: str | None = None
@@ -165,7 +169,25 @@ class CameraWorker:
 
     def latest_jpeg(self) -> bytes | None:
         with self._lock:
-            return self._latest_jpeg
+            preview = self._latest_frame
+            if self._latest_jpeg is not None or preview is None:
+                return self._latest_jpeg
+        # Encode only if someone is actually looking at the preview.
+        original = preview
+        if max(preview.shape[:2]) > 960:
+            scale = 960 / max(preview.shape[:2])
+            preview = cv2.resize(preview, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 72])
+        jpeg = encoded.tobytes() if ok else None
+        with self._lock:
+            if self._latest_frame is original:
+                self._latest_jpeg = jpeg
+        return jpeg
+
+    def _interval(self, now: float, tracks: int) -> float:
+        if tracks:
+            self._active_until = now + 3
+        return self._min_interval if now < self._active_until else 1.0
 
     def latest_result(self) -> dict | None:
         with self._lock:
@@ -183,16 +205,10 @@ class CameraWorker:
             }
 
     def _publish(self, result: dict, frame: np.ndarray):
-        preview = frame
-        if max(preview.shape[:2]) > 960:
-            scale = 960 / max(preview.shape[:2])
-            preview = cv2.resize(preview, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        ok, encoded = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 72])
-        jpeg = encoded.tobytes() if ok else None
         with self._lock:
             self._latest_result = result
-            if jpeg is not None:
-                self._latest_jpeg = jpeg
+            self._latest_frame = frame
+            self._latest_jpeg = None
             self._frames_processed += 1
             self._fps = float(result["metrics"]["fps"])
             self._active_tracks = int(result["metrics"]["active_tracks"])
@@ -219,23 +235,34 @@ class CameraWorker:
                 with self._lock:
                     self._state = "running"
                     self._last_error = None
-                backoff = 1.0
+                self._session.tracker.reset()
+                self._active_until = monotonic() + 3
                 while not self._stop.is_set():
                     started = monotonic()
                     ok, frame = cap.read()
+                    if self._stop.is_set():
+                        break
                     if not ok or frame is None or getattr(frame, "size", 0) == 0:
                         raise RuntimeError("Mất tín hiệu khung hình từ camera.")
+                    backoff = 1.0
                     result = self._session.process_frame(frame)
                     self._publish(result, frame)
-                    elapsed = monotonic() - started
-                    wait = self._min_interval - elapsed
-                    if wait > 0:
-                        self._stop.wait(timeout=wait)
+                    deadline = started + self._interval(started, result["metrics"]["active_tracks"])
+                    if self.config["source_type"] == "rtsp" and hasattr(cap, "grab"):
+                        # Drain the live stream to avoid recognizing old, buffered frames.
+                        while not self._stop.is_set() and monotonic() < deadline:
+                            if not cap.grab():
+                                raise RuntimeError("Mất tín hiệu khung hình từ camera.")
+                    else:
+                        self._stop.wait(timeout=max(0.0, deadline - monotonic()))
             except Exception as error:
                 if self._stop.is_set():
                     break
                 with self._lock:
                     self._state = "reconnecting"
+                    self._latest_frame = self._latest_jpeg = self._latest_result = None
+                    self._active_tracks = 0
+                    self._fps = 0.0
                     self._reconnects += 1
                     self._last_error = str(error)[:200]
                 logger.warning("camera_worker_reconnecting | camera_id=%s | backoff=%.1fs", self.camera_id, backoff)

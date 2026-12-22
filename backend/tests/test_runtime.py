@@ -33,6 +33,7 @@ class FakeVision:
         self.vector = np.eye(1, 512, dtype=np.float32).ravel()
         self.calls = 0
         self.color = 120
+        self.masked = False
 
     def warm_up(self):
         self.ready = True
@@ -42,7 +43,10 @@ class FakeVision:
         if self.spoof and liveness:
             raise AppError("spoof_detected", "Chưa xác minh được khuôn mặt thật.", 403)
         image = np.full((192, 192, 3), self.color, dtype=np.uint8)
-        return Analysis(image, tuple(Face((10, 180, 180, 10), self.vector.copy()) for _ in range(self.count)), {})
+        return Analysis(image, tuple(
+            Face((10, 180, 180, 10), self.vector.copy(), self.masked, 0.96 if liveness else None)
+            for _ in range(self.count)
+        ), {})
 
 
 class RuntimeTests(unittest.TestCase):
@@ -75,6 +79,55 @@ class RuntimeTests(unittest.TestCase):
             data={"request_id": str(request_id or uuid4()), "action": action},
             files={"image": ("frame.jpg", b"fake", "image/jpeg")},
         )
+
+    def test_personal_masked_consensus_does_not_accept_replayed_or_spoof_frames(self):
+        self.enroll()
+        self.vision.vector[0] = 0.46
+        self.vision.vector[1] = np.sqrt(1 - 0.46**2)
+        core = self.client.app.state.core
+        key = str(uuid4())
+        self.assertEqual(core.recognize(b"clear", key)["status"], "unmatched")
+        self.vision.masked = True
+        for raw in [b"one", b"one"]:
+            first = core.recognize(raw, key)
+            self.assertEqual(first["faces"][0]["frames_collected"], 1)
+            self.assertIsNone(first["faces"][0]["employee_id"])
+        self.vision.spoof = True
+        with self.assertRaisesRegex(AppError, "Chưa xác minh"):
+            core.recognize(b"spoof", key)
+        self.vision.spoof = False
+        for frame in [b"two", b"three"]:
+            self.assertEqual(core.recognize(frame, key)["status"], "unmatched")
+        self.assertIsNone(core.store.get_request(key))
+        self.assertEqual(core.recognize(b"four", key)["status"], "confirmed")
+        self.assertTrue(core.recognize(b"five", key)["replayed"])
+        events = self.client.get("/api/v2/attendance-events?masked_only=true").json()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["track_frames"], 3)
+        self.assertTrue(events[0]["is_masked"])
+
+    def test_upload_mask_requires_detected_mask_and_same_person(self):
+        import json
+
+        def save():
+            return self.client.post(
+                "/api/employees",
+                data={"name": "Test", "consent": "true", "pose_labels": json.dumps(["front", "masked"])},
+                files=[("image", ("test.jpg", raw, "image/jpeg")) for raw in (b"clear", b"mask")],
+            )
+        self.assertEqual(save().json()["code"], "mask_not_detected")
+        analyze = self.vision.analyze
+        correct = False
+
+        def paired(raw, **kwargs):
+            self.vision.masked = raw == b"mask"
+            self.vision.vector = np.eye(1, 512, int(self.vision.masked and not correct), dtype=np.float32).ravel()
+            return analyze(raw, **kwargs)
+
+        self.vision.analyze = paired
+        self.assertEqual(save().json()["code"], "different_faces")
+        correct = True
+        self.assertEqual(save().json()["template_count"], 2)
 
     def test_uptime_probe_supports_get_and_head_without_database_or_inference(self):
         core = self.client.app.state.core

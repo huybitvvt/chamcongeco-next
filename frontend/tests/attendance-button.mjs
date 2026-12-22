@@ -90,7 +90,7 @@ test('attendance button starts recognition, shows readable names and times, and 
     await page.getByRole('button', { name: 'Chấm công người khác', exact: true }).click()
     failure = { status: 403, message: 'Photo or screen replay detected' }
     await page.locator('#main-content').getByRole('button', { name: 'Chấm công', exact: true }).click()
-    await page.getByRole('alert').getByText('Phát hiện ảnh hoặc màn hình', { exact: true }).waitFor()
+    await page.getByRole('alert').getByText('Chưa xác minh được người thật', { exact: true }).waitFor()
     assert.equal(await page.locator('.attendance-confirmation').count(), 0)
     failure = { status: 503, message: 'Máy chủ đang bận. Vui lòng thử lại.' }
     await page.getByRole('status').getByText(failure.message, { exact: true }).waitFor()

@@ -38,6 +38,9 @@ class RecognizedFace(PublicModel):
     name: str
     distance: float | None
     location: Location
+    is_masked: bool = False
+    frames_collected: int = 0
+    frames_required: int = 1
 
 
 class RecognitionResponse(PublicModel):

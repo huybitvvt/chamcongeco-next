@@ -17,6 +17,13 @@ Nhánh `deploy/render-handover-20261222` gồm giao diện, API chấm công cá
 - Đặt `FACE_CORS_ORIGINS` trên API đúng bằng URL giao diện, không có dấu gạch chéo cuối. Giữ `APP_ENV=production` để luôn yêu cầu mã truy cập.
 - `render.yaml` là mẫu tạo mới. Không chạy lại Blueprint nếu hai dịch vụ đã có. Muốn cập nhật, kiểm tra commit trên đúng nhánh rồi chọn **Manual Deploy** cho từng dịch vụ.
 
+## Chấm công khi đeo khẩu trang
+
+1. Mở **Đăng ký nhân viên** hoặc **Cập nhật ảnh** của đúng nhân viên. Sau khi có sự đồng ý, thu 5 góc hoặc tải ảnh rõ mặt lên. Với hồ sơ cũ, bộ ảnh mới sẽ thay bộ ảnh cùng mô hình.
+2. Ở bước 3, chọn **Mở camera chụp khẩu trang** hoặc **Chọn ảnh khẩu trang**. Dùng khẩu trang thường đeo, nhìn thẳng, vùng mắt không bị che. Lưu bộ ảnh và kiểm tra số mẫu. Nếu ảnh không khớp, thử lại ở nơi đủ sáng.
+3. Khi chấm, giữ yên đến khi có biên nhận. Nhãn khẩu trang chỉ mô tả trang phục. Cần vượt qua kiểm tra người thật, khớp danh tính, đủ số khung hình và qua thời gian chờ mới ghi công. Chế độ tự động có thể ghi ra khi một người trở lại sau thời gian chờ. Nên kiểm thử riêng trên camera thật khi có và không có khẩu trang, cả với người lạ.
+4. Xem [hướng dẫn trạm Windows](../office/README.md) nếu cần nhận diện tại công ty. Không dùng cơ sở dữ liệu tạm trên Render để lưu công chính thức.
+
 ## Ảnh minh chứng trên CloudFly
 
 - Trên **Web Service → Environment**, đặt `FACE_PHOTO_BACKEND=cloudfly`, `CLOUDFLY_BUCKET=chamcongeco-photos` cùng hai biến bí mật `CLOUDFLY_ACCESS_KEY_ID` và `CLOUDFLY_SECRET_ACCESS_KEY`. Giữ khóa ở backend. Ưu tiên khóa riêng cho ứng dụng. Endpoint HTTPS là `s3.cloudfly.vn`. Bản mẫu Blueprint chưa có khóa, mặc định `auto` dùng đĩa cục bộ với SQLite.

@@ -36,6 +36,12 @@ function recognitionMessage(
   error: string | null,
 ) {
   if (!hasEmployees) return 'Đăng ký nhân viên trước khi chấm công.'
+  const masked = faces.find(face => face.is_masked)
+  if (masked && (state === 'unknown' || state === 'recognizing')) {
+    return masked.frames_collected
+      ? `Đang xác nhận khi đeo khẩu trang · ${masked.frames_collected}/${masked.frames_required}. Giữ mặt trong khung.`
+      : 'Đã thấy khẩu trang, chưa khớp danh tính. Nhìn thẳng hoặc bổ sung ảnh đeo khẩu trang trong hồ sơ.'
+  }
   if (state === 'recognizing') return 'Đang nhận diện khuôn mặt…'
   if (state === 'recognized') {
     const names = [...new Set(faces.filter((face) => face.employee_id).map((face) => face.name))]
@@ -141,8 +147,8 @@ export function CameraView({
         ) : null}
         {cameraState === 'active' && recognitionState === 'spoof-detected' ? (
           <div className="spoof-warning" role="alert">
-            <strong>Phát hiện ảnh hoặc màn hình</strong>
-            <span>Hãy dùng khuôn mặt thật. Chưa ghi nhận chấm công.</span>
+            <strong>Chưa xác minh được người thật</strong>
+            <span>Để rõ vùng mắt, tránh ngược sáng. Chưa ghi công.</span>
           </div>
         ) : null}
       </div>

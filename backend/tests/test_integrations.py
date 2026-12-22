@@ -7,6 +7,7 @@ from time import sleep
 import unittest
 from zoneinfo import ZoneInfo
 
+import cv2
 from fastapi.testclient import TestClient
 import httpx
 import numpy as np
@@ -14,6 +15,7 @@ import numpy as np
 from backend.runtime.app import create_app
 from backend.runtime.assets import MODEL_ID
 from backend.runtime.integrations import OutboxWorker, sign_payload
+from backend.runtime.rtsp_manager import CameraWorker
 from backend.runtime.settings import Settings
 from backend.runtime.store import replace_profile
 from test_multiface import FakeMultiFaceVision
@@ -187,6 +189,22 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn("Phạm Minh Đức", text)
             self.assertIn("gate-01", text)
 
+    def test_station_idle_throttle_and_on_demand_preview(self):
+        from unittest.mock import patch
+
+        with TestClient(create_app(self.settings, vision=FakeMultiFaceVision())) as client:
+            worker = CameraWorker(client.app.state.core, {"camera_id": "test"})
+            self.assertEqual(worker._interval(10, 0), 1)
+            self.assertAlmostEqual(worker._interval(11, 1), 1 / 6)
+            self.assertAlmostEqual(worker._interval(13, 0), 1 / 6)
+            self.assertEqual(worker._interval(14, 0), 1)
+            with patch("backend.runtime.rtsp_manager.cv2.imencode", wraps=cv2.imencode) as encode:
+                worker._publish({"metrics": {"fps": 1, "active_tracks": 0}}, np.zeros((32, 32, 3), np.uint8))
+                encode.assert_not_called()
+                self.assertIsNotNone(worker.latest_jpeg())
+                self.assertIsNotNone(worker.latest_jpeg())
+                encode.assert_called_once()
+
     def test_rtsp_camera_worker_ingests_frames_and_publishes_snapshot_and_events(self):
         vec = np.eye(1, 512, dtype=np.float32).ravel()
         vision = FakeMultiFaceVision([{"x": 120, "y": 120, "size": 120, "vector": vec}])
@@ -290,7 +308,7 @@ class IntegrationTests(unittest.TestCase):
             if call_count[0] == 6:
                 from backend.runtime.vision import Analysis, Face
 
-                return Analysis(res.image, (Face(res.faces[0].location, masked_vec.copy()),), {})
+                return Analysis(res.image, (Face(res.faces[0].location, masked_vec.copy(), is_masked=True),), {})
             return res
 
         vision.analyze = analyze_seq

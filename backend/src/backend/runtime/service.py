@@ -1,6 +1,7 @@
 from collections import OrderedDict
 import csv
 from datetime import datetime
+from hashlib import sha256
 from io import StringIO
 import re
 from threading import Lock
@@ -42,6 +43,8 @@ class AttendanceApplication:
         self._preflight_lock = Lock()
         self._receipts = OrderedDict()
         self._receipt_lock = Lock()
+        self._mask_votes = OrderedDict()
+        self._mask_lock = Lock()
         self._kiosk_sessions: OrderedDict[str, GroupRecognitionSession] = OrderedDict()
         self._kiosk_lock = Lock()
 
@@ -139,8 +142,12 @@ class AttendanceApplication:
         name = " ".join(name.split())
         if not name or len(name) > 120:
             raise AppError("invalid_name", "Họ tên phải có từ 1 đến 120 ký tự.")
-        if capture_mode == "upload" and not 1 <= len(images) <= 5:
-            raise AppError("image_count", "Chọn từ 1 đến 5 ảnh rõ mặt.")
+        if capture_mode == "upload":
+            with_mask = bool(pose_labels and len(images) >= 2 and pose_labels == ["front"] * (len(images) - 1) + ["masked"])
+            if pose_labels and not with_mask:
+                raise AppError("pose_set", "Ảnh đeo khẩu trang phải đứng sau các ảnh rõ mặt.")
+            if not 1 <= len(images) - int(with_mask) <= 5:
+                raise AppError("image_count", "Chọn từ 1 đến 5 ảnh rõ mặt và một ảnh khẩu trang tùy chọn.")
         if not 1 <= len(images) <= 6:
             raise AppError("image_count", "Chọn từ 1 đến 6 ảnh rõ mặt.")
         valid_guided = (
@@ -150,6 +157,7 @@ class AttendanceApplication:
         if capture_mode == "guided" and not valid_guided:
             raise AppError("pose_set", "Cần đủ 5 góc: thẳng, trái, phải, ngẩng và cúi.")
         vectors = []
+        has_mask_sample = bool(pose_labels and pose_labels[-1] == "masked")
         for index, (_, raw) in enumerate(images):
             try:
                 analysis = self.vision.analyze(raw, liveness=False)
@@ -157,10 +165,21 @@ class AttendanceApplication:
                 raise AppError(error.code, error.message, error.status, image_index=index) from error
             if len(analysis.faces) != 1:
                 raise AppError("face_count", "Mỗi ảnh đăng ký phải có đúng một khuôn mặt.", image_index=index)
+            if has_mask_sample and index != len(images) - 1 and analysis.faces[0].is_masked:
+                raise AppError(
+                    "clear_face_required", "Cần ảnh rõ mặt trước khi thêm ảnh khẩu trang.", image_index=index
+                )
+            if has_mask_sample and index == len(images) - 1 and not analysis.faces[0].is_masked:
+                raise AppError(
+                    "mask_not_detected", "Chưa thấy khẩu trang ở ảnh bổ sung. Chụp lại hoặc bỏ ảnh này.",
+                    image_index=index,
+                )
             vectors.append(np.asarray(analysis.faces[0].embedding))
         for index, vector in enumerate(vectors[1:], start=1):
             is_masked_slot = bool(pose_labels and index < len(pose_labels) and pose_labels[index] == "masked")
-            if not self._same_person(vector, vectors[0], masked=is_masked_slot):
+            # Compare the mask sample only with verified, uncovered views.
+            references = vectors[:index] if is_masked_slot else vectors[:1]
+            if not any(self._same_person(vector, ref, masked=is_masked_slot) for ref in references):
                 raise AppError(
                     "different_faces", "Các ảnh chưa khớp cùng một người. Hãy chụp lại rõ mặt.", image_index=index
                 )
@@ -172,6 +191,15 @@ class AttendanceApplication:
             )
             if duplicate:
                 raise AppError("duplicate_face", "Khuôn mặt đã có hồ sơ. Hãy chọn cập nhật nhân viên đó.", 409)
+            if has_mask_sample:
+                other, _ = self.gallery.match(
+                    vectors[-1], threshold=self.settings.masked_cosine_threshold, margin=0, exclude=employee_id
+                )
+                if other:
+                    raise AppError(
+                        "ambiguous_mask", "Ảnh khẩu trang giống hồ sơ khác. Hãy chụp lại hoặc bỏ ảnh này.",
+                        409, image_index=len(vectors) - 1,
+                    )
             now = self.clock().isoformat()
             changes = dict(
                 face_encoding=vectors[0].tolist(),
@@ -210,21 +238,50 @@ class AttendanceApplication:
             return {**request["result"], "replayed": True}
         return dict(request_id=request_id, status=request["status"])
 
+    def _masked_progress(self, request_id, employee_id=None, raw=None):
+        """Keep only short-lived fingerprints, never frames or face vectors."""
+        with self._mask_lock:
+            previous = self._mask_votes.pop(request_id, None)
+            if employee_id is None:
+                return 0
+            now = monotonic()
+            if previous and previous[0] == employee_id and now - previous[1] <= 8:
+                _, started, frames = previous
+            else:
+                started, frames = now, set()
+            if len(frames) < self.settings.masked_consensus_frames:
+                frames.add(sha256(raw).digest())
+            self._mask_votes[request_id] = (employee_id, started, frames)
+            if len(self._mask_votes) > 256:
+                self._mask_votes.popitem(last=False)
+            return len(frames)
+
     def recognize(self, raw: bytes, request_id: str, action: str = "auto"):
         previous = self.request_status(request_id)
         if previous and previous["status"] == "confirmed":
             return previous
         if previous and previous["status"] == "abandoned":
             raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
-        analysis = self.vision.analyze(raw, liveness=True)
+        try:
+            analysis = self.vision.analyze(raw, liveness=True)
+        except AppError:
+            self._masked_progress(request_id)
+            raise
+        if len(analysis.faces) != 1 or not analysis.faces[0].is_masked:
+            self._masked_progress(request_id)
         if len(analysis.faces) > 1:
             raise AppError("face_count", "Chỉ một người được đứng trước camera khi chấm công.")
         faces = []
         match = None
         for face in analysis.faces:
+            threshold = self.settings.masked_cosine_threshold if face.is_masked else self.settings.cosine_threshold
             employee_id, distance = self.gallery.match(
-                face.embedding, threshold=self.settings.cosine_threshold, margin=self.settings.recognition_margin
+                face.embedding, threshold=threshold, margin=self.settings.recognition_margin
             )
+            required = self.settings.masked_consensus_frames if face.is_masked else 1
+            progress = self._masked_progress(request_id, employee_id, raw) if face.is_masked else int(bool(employee_id))
+            if progress < required:
+                employee_id = None
             employee = next(
                 (item for item in self.gallery.snapshot().employees if item["employee_id"] == employee_id), None
             )
@@ -233,6 +290,9 @@ class AttendanceApplication:
                 dict(
                     employee_id=employee_id,
                     name=employee["name"] if employee else "Chưa nhận diện",
+                    is_masked=face.is_masked,
+                    frames_collected=progress,
+                    frames_required=required,
                     distance=distance,
                     location=dict(top=top, right=right, bottom=bottom, left=left),
                 )
@@ -250,7 +310,9 @@ class AttendanceApplication:
                 replayed=False,
             )
         request = self.store.reserve(
-            request_id, match[0], action, self.clock(), self.vision.model_id, dict(faces=faces, distance=match[1])
+            request_id, match[0], action, self.clock(), self.vision.model_id,
+            dict(faces=faces, distance=match[1], is_masked=analysis.faces[0].is_masked,
+                 liveness_score=analysis.faces[0].liveness_score, track_frames=progress)
         )
         if request["status"] == "abandoned":
             raise AppError("request_expired", "Lượt trước đã hết hạn. Hãy bắt đầu lượt mới.", 409)
@@ -260,6 +322,7 @@ class AttendanceApplication:
             path = self.photos.save(request, analysis.jpeg())
             result = self.store.complete(request_id, path)
             self.outbox_worker.notify()
+        self._masked_progress(request_id)
         with self._receipt_lock:
             self._receipts[request_id] = (monotonic(), result)
             self._receipts.move_to_end(request_id)

@@ -1,0 +1,35 @@
+{
+  "employees": 1000,
+  "templates_per_employee": 5,
+  "total_gallery_vectors": 5000,
+  "simultaneous_faces": 10,
+  "gallery_batch_match_10_faces_p50_ms": 2.688,
+  "gallery_batch_match_10_faces_p95_ms": 3.494,
+  "bytetrack_10_faces_p50_ms": 0.264,
+  "bytetrack_10_faces_p95_ms": 0.284,
+  "record_1000_workers_total_s": 11.451,
+  "record_1000_workers_per_sec": 87.3,
+  "evidence_queue": {
+    "enqueued": 50,
+    "saved": 50,
+    "dropped": 0,
+    "failed": 0,
+    "pending": 0
+  },
+  "outbox_enqueued": 1000,
+  "real_onnx_10_face_tiled": {
+    "profile": "fast",
+    "model_id": "buffalo_sc:9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f",
+    "providers": [
+      "CPUExecutionProvider"
+    ],
+    "cpu_threads": 4,
+    "warm_up_ms": 413.0,
+    "tiled_frame": "1920x1080",
+    "faces_detected": 10,
+    "detect_640_p50_ms": 19.37,
+    "detect_640_p95_ms": 23.98,
+    "batch_pad_embed_p50_ms": 117.0,
+    "batch_pad_embed_p95_ms": 130.33
+  }
+}

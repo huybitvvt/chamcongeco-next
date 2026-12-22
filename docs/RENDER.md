@@ -1,39 +1,30 @@
-# Bản test Render Free + Supabase
+# Bàn giao bản thử trên Render Free
 
-Mã nguồn triển khai: `huybitvvt/chamcongeco-next`, nhánh `main`. `render.yaml` khai báo một Docker Web Service gói **Free** ở Singapore và một Static Site. Không tạo Render PostgreSQL hoặc ổ đĩa trả phí.
+Nhánh `deploy/render-handover-20261222` gồm giao diện, API chấm công cá nhân và nhóm, quản lý camera RTSP, tích hợp ERP và đồng bộ vector theo phiên bản. `main` là nhánh riêng. Hai dịch vụ dùng chế độ deploy thủ công.
 
-## Supabase
+**Chỉ dùng dữ liệu thử.** Khi `STORAGE_BACKEND=sqlite`, ảnh, hồ sơ, cấu hình camera, webhook và lịch sử công nằm trên đĩa tạm. Render Free có thể mất toàn bộ dữ liệu này khi ngủ, restart hoặc deploy lại. Mọi thay đổi quan trọng phải chờ kết nối kho lưu trữ bền vững. Không đưa ảnh nhân viên thật vào môi trường này.
 
-Tạo project test riêng trên gói Free, ưu tiên Singapore. Không dùng dữ liệu nhân viên thật để kiểm thử hạ tầng.
+## Mở ứng dụng
 
-Chạy lần lượt `backend/supabase/schema.sql` và `backend/supabase/003_runtime.sql` bằng SQL Editor hoặc CLI. Lấy Project URL và server secret/service-role key; chỉ đưa khóa này vào backend Render. API tự tạo bucket `attendance-photos` với `public=false`, giới hạn JPEG 5 MB và từ chối chạy nếu bucket đã bị công khai.
+1. Trong Render Dashboard, mở Static Site `chamcongeco` và dùng đường dẫn HTTPS của dịch vụ. Lần đầu sau khi ngủ có thể cần chờ API khởi động. Mở `/readyz` trên Web Service `chamcongeco-api` để kiểm tra. Trạng thái mong đợi là HTTP 200 và `{"status":"ready"}`.
+2. Chủ workspace mở **chamcongeco-api → Environment**. `FACE_ADMIN_API_KEY` dành riêng cho quản trị. `FACE_KIOSK_API_KEY` dùng tại trạm. Cấp từng mã qua kênh bảo mật, khóa phiên sau khi quản trị và thay mã khi đổi người phụ trách. Không đưa khóa vào frontend, repository hay tài liệu bàn giao.
+3. Kiểm tra mã trạm chỉ mở các chức năng được phép. Dùng trình duyệt có quyền camera để thử chấm cá nhân và nhóm. Camera trong LAN cần đường mạng riêng tới máy chủ xử lý. Không mở camera nội bộ công khai để Render kết nối. ERP chỉ thử với endpoint HTTPS do đơn vị kiểm soát.
 
-## Render
+## Cấu hình
 
-Tạo Blueprint từ repo và chọn `render.yaml`. Điền:
+- API dùng Docker, vùng Singapore, gói Free, Dockerfile `backend/Dockerfile`, build context gốc. Dùng `FACE_DOWNLOAD_MODELS=1`, CPU một luồng và health check `/readyz`. Model tải khi dựng image. Không cần đưa trọng số lên Git.
+- Static Site dùng thư mục `frontend`, lệnh `bun install --frozen-lockfile && bun run build`, xuất `dist`. Đặt `VITE_API_URL` bằng URL HTTPS của API. Khi đổi biến phải build lại giao diện. CSP phải cho phép HTTPS và WSS tới API.
+- Đặt `FACE_CORS_ORIGINS` trên API đúng bằng URL giao diện, không có dấu gạch chéo cuối. Giữ `APP_ENV=production` để luôn yêu cầu mã truy cập.
+- `render.yaml` là mẫu tạo mới. Không chạy lại Blueprint nếu hai dịch vụ đã có. Muốn cập nhật, kiểm tra commit trên đúng nhánh rồi chọn **Manual Deploy** cho từng dịch vụ.
 
-| Biến backend | Giá trị |
-| --- | --- |
-| `SUPABASE_URL` | URL HTTPS của project test |
-| `SUPABASE_SECRET_KEY` | Secret/service-role key của project test |
-| `FACE_CORS_ORIGINS` | URL HTTPS thực tế của Static Site, không có dấu `/` cuối |
+## Khi có Supabase
 
-Nếu tên miền chưa bị dùng, frontend dự kiến là `https://chamcongeco-test.onrender.com`. Luôn kiểm tra URL Render trả về; nếu có hậu tố, sửa `FACE_CORS_ORIGINS` đúng URL đó và redeploy backend. Không dùng CORS `*`. Hai khóa admin/kiosk được Render tạo riêng; lưu và bàn giao qua kênh riêng, không commit hoặc đặt trong `VITE_*`.
+1. Người phụ trách Supabase kiểm tra schema, quyền và backup. Nếu dùng chung với ứng dụng khác, đặc biệt kiểm tra `public.employees`, `public.attendance`, trigger, RPC và các lệnh thu hồi quyền. Dừng nếu xung đột. Không chạy script khởi tạo vào bảng nhân sự hiện hữu.
+2. Trong schema dành cho ứng dụng này, theo [hướng dẫn chuyển đổi](MIGRATION.md). Dự án trống chạy các tệp trong `backend/supabase/` theo thứ tự `schema.sql` → `003_runtime.sql` → `004_multiface_erp.sql` → `005_gallery_sync.sql`. Kiểm tra RPC phiên bản trả về đúng một trường `revision` khi không có thay đổi.
+3. Trong **Environment** của API, thêm `SUPABASE_URL`, `SUPABASE_SECRET_KEY` phía máy chủ và chuyển `STORAGE_BACKEND` thành `supabase` trong cùng một lần lưu. Deploy lại API. Chuyển cấu hình không sao chép dữ liệu SQLite tạm.
+4. Ở chế độ Supabase, backend kiểm tra hoặc tạo bucket riêng tư `attendance-photos` trong Supabase Storage. CloudFly chưa gắn vào ứng dụng. RPC xác nhận công đang kiểm tra ảnh trong `storage.objects`. Không điền khóa S3 vào biến Supabase.
+5. Thử đăng ký hồ sơ có đồng ý, vào/ra, gửi lại cùng UUID và kiểm tra kết quả sau khi restart. Kiểm tra ảnh riêng tư, thu hồi quyền nhân viên và phân quyền trạm. Sao lưu cả DB lẫn ảnh.
 
-Docker build nhận `FACE_DOWNLOAD_MODELS=1`, tải đủ bốn model và xác minh SHA-256 trước khi tạo image. Khởi động dùng `$PORT`, một Uvicorn worker và một luồng CPU cho AI. Không cần chạy bước tải model sau deploy. Docker Compose tiếp tục dùng volume model như trước vì build arg mặc định là `0`.
+## Giới hạn nghiệm thu
 
-Frontend dùng Bun 1.4.0/Node 24.14.0, tự chuẩn bị MediaPipe/model local và lấy `VITE_API_URL` từ URL backend trong Blueprint. Nếu tạo dịch vụ bằng CLI/API, phải cấu hình Dockerfile `backend/Dockerfile`, context repo root; frontend root `frontend`, build `bun install --frozen-lockfile && bun run build`, publish `dist`, cùng các biến, rewrite và headers trong Blueprint. Không truyền khóa Supabase hoặc khóa admin/kiosk vào frontend.
-
-## Kiểm tra trước khi giao link
-
-1. Chờ backend `/readyz` trả 200; health check này chỉ đạt sau khi nạp model, đọc gallery và kiểm tra bucket private.
-2. Mở frontend HTTPS: đăng nhập admin và kiosk riêng; kiosk không được mở chức năng quản trị. Kiểm tra CORS từ đúng origin, camera và tài nguyên WASM/model.
-3. Đăng ký một hồ sơ thử có đồng ý, chấm vào/ra, gửi lại cùng UUID để xác minh không ghi trùng. Kiểm tra ảnh chỉ đọc được bằng server secret.
-4. Restart backend rồi kiểm tra hồ sơ, công, biên nhận UUID và ảnh vẫn còn ở Supabase. Không chấp nhận bản test nếu đang ghi SQLite hoặc ảnh lên filesystem Render.
-5. Ghi lại thời gian xử lý và RAM trên Render; chưa có số đo cloud thì không suy ra từ benchmark local.
-
-Backend Free có thể ngủ khi không hoạt động. Khi mở lại, chờ `https://<backend>/readyz` sẵn sàng trước khi nhập mã truy cập; màn đăng nhập có timeout ngắn hơn thời gian khởi động máy chủ. Theo dõi quota database, Storage, bandwidth/build; không nâng cấp gói trả phí tự động. Kiểm tra các hạn mức hiện hành tại [Render Free](https://render.com/docs/free) và [Supabase Pricing](https://supabase.com/pricing).
-
-Giám sát UptimeRobot: tạo HTTP(s) monitor trỏ tới `https://<backend>/healthz`, chu kỳ 5 phút, timeout 60 giây. Endpoint hỗ trợ cả GET và HEAD (phương thức mặc định của HTTP monitor), không cần mã truy cập và không chạy nhận diện hoặc truy vấn DB cho mỗi lần kiểm tra. Monitor này kiểm tra tiến trình; `/readyz` tiếp tục kiểm tra model/gallery/kho dữ liệu cho Render. Request định kỳ giúp hạn chế ngủ do idle; không loại bỏ các giới hạn hoặc restart của gói Free.
-
-Bản test chỉ dùng để nghiệm thu với ít người. Camera thật, độ chính xác nhận diện/chống giả mạo và tải đồng thời phải kiểm tra tại thiết bị khách hàng.
+Render Free có thể ngủ và có tài nguyên giới hạn. Nghiệm thu lại độ trễ, tỷ lệ nhận nhầm, chống giả mạo, tải nhiều camera và quyền sử dụng trọng số mô hình trước khi chấm công chính thức. Xem [vận hành](OPERATIONS.md), [nhận diện nhóm và ERP](MULTI_FACE_AND_ERP.md) và [nguồn mô hình](../THIRD_PARTY_NOTICES.md).

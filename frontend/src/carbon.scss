@@ -88,3 +88,24 @@ fonts.$font-families: map.set(fonts.$font-families, 'sans', ('Inter', 'Segoe UI'
 .employee-name, .attendance-confirmation-copy strong, .message-action, .upload-copy strong {
   font-weight: 600;
 }
+
+.live-feed-copy strong, .admin-card h3, .outbox-section h3, .capability-tile strong {
+  @include type.type-style('heading-02');
+  font-weight: 600;
+}
+.live-feed-meta, .capability-tile span, .admin-list-main span, .table-sub, .track-pill {
+  @include type.type-style('label-01');
+}
+.admin-list-main strong, .data-table th, .data-table td {
+  @include type.type-style('body-compact-01');
+}
+.admin-list-main strong, .data-table th {
+  font-weight: 600;
+}
+.masked-addon-copy strong {
+  @include type.type-style('heading-compact-01');
+  font-weight: 600;
+}
+.masked-addon-copy span, .masked-addon-preview span {
+  @include type.type-style('label-01');
+}

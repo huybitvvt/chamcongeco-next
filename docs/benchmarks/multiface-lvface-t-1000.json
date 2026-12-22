@@ -1,0 +1,35 @@
+{
+  "employees": 1000,
+  "templates_per_employee": 5,
+  "total_gallery_vectors": 5000,
+  "simultaneous_faces": 10,
+  "gallery_batch_match_10_faces_p50_ms": 3.598,
+  "gallery_batch_match_10_faces_p95_ms": 4.767,
+  "bytetrack_10_faces_p50_ms": 0.305,
+  "bytetrack_10_faces_p95_ms": 0.555,
+  "record_1000_workers_total_s": 13.742,
+  "record_1000_workers_per_sec": 72.8,
+  "evidence_queue": {
+    "enqueued": 50,
+    "saved": 50,
+    "dropped": 0,
+    "failed": 0,
+    "pending": 0
+  },
+  "outbox_enqueued": 1000,
+  "real_onnx_10_face_tiled": {
+    "profile": "lvface_t",
+    "model_id": "lvface:bf8da0e1e93c432d9a1d874a9ba0990f5859f970e8864b3990f2f33d11f9cdb3",
+    "providers": [
+      "CPUExecutionProvider"
+    ],
+    "cpu_threads": 4,
+    "warm_up_ms": 889.7,
+    "tiled_frame": "1920x1080",
+    "faces_detected": 10,
+    "detect_640_p50_ms": 144.82,
+    "detect_640_p95_ms": 162.19,
+    "batch_pad_embed_p50_ms": 340.43,
+    "batch_pad_embed_p95_ms": 384.03
+  }
+}

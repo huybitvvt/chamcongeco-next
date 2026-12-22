@@ -8,7 +8,7 @@ Application base: [quantrinhansu123/chamcongeco](https://github.com/quantrinhans
 - MiniFASNet context cropping follows [MiniVision Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing), Apache-2.0. License: `LICENSES/Silent-Face-Apache-2.0.txt`. The application retains BGR/context crops and averages the two exported models' live-class softmax outputs, with a configurable acceptance threshold.
 - ONNX tensor/softmax conventions and equivalent crop reference were checked against [DeepFace](https://github.com/serengil/deepface), Copyright (c) 2019 Sefik Ilkin Serengil, MIT. License: `LICENSES/DeepFace-MIT.txt`. DeepFace is not required or bundled by the default runtime.
 
-Model files are not included in Git. The preparation script identifies source URLs and verifies exact SHA-256 values in `runtime/assets.py`; model weights are separate upstream artifacts.
+Model files are not included in Git. The preparation script identifies source URLs and verifies exact SHA-256 values in `runtime/assets.py`; model weights are separate upstream artifacts. Optional profiles (`balanced` using InsightFace `buffalo_l`, `max_mask` using ByteDance `LVFace`, and optional MobileNetV2 `mask_detector.onnx`) remain subject to their respective upstream model licenses and are intended here for internal self-hosted operation; for commercial redistribution, substitute permissively licensed weights or obtain upstream commercial rights.
 
 ## UI and dependencies
 

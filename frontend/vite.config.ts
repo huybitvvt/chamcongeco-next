@@ -31,5 +31,5 @@ export default defineConfig({
     },
   }],
   worker: { format: 'es' },
-  server: { proxy: { '/api': { target: 'http://127.0.0.1:8000' } } },
+  server: { proxy: { '/api': { target: 'http://127.0.0.1:8000', ws: true } } },
 })

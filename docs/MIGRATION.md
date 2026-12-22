@@ -25,11 +25,20 @@ CSV không có ảnh minh chứng thì import không tạo ảnh giả. Những 
 Không chạy reset/drop bảng. Dừng API cũ khi chuyển để không có hai ứng dụng cùng chọn giờ vào/ra.
 
 1. Sao lưu database và bucket qua công cụ của Supabase. Ghi lại số hồ sơ/bản công để đối chiếu.
-2. Với dự án mới, chạy `backend/supabase/schema.sql`, rồi `backend/supabase/003_runtime.sql` trong SQL Editor. Với dự án đang dùng schema tương ứng của repo, chạy `003_runtime.sql`. Migration thêm cột/bảng/RPC, giữ dữ liệu cũ. Kiểm tra schema thực tế trước nếu đã có tùy biến.
+2. Trong `backend/supabase/`, chạy lần lượt `schema.sql` → `003_runtime.sql` → `004_multiface_erp.sql` → `005_gallery_sync.sql` trên dự án mới. Với dự án đã dùng schema của ứng dụng, chỉ chạy các bước còn thiếu theo thứ tự. Áp dụng `005_gallery_sync.sql` trước khi khởi động backend mới. Nếu thiếu RPC đồng bộ, backend sẽ dừng khi nạp hồ sơ. Nếu dùng chung project với hệ thống khác, kiểm tra xung đột tên bảng và quyền trước khi chạy, nhất là `public.employees` và `public.attendance`.
 3. Nếu đã nhập mã `emp_N` thủ công, chạy `backend/supabase/sequence_sync.sql` để mã tiếp theo không trùng.
 4. Đặt `STORAGE_BACKEND=supabase`, `SUPABASE_URL=https://YOUR_PROJECT.supabase.co`, `SUPABASE_SECRET_KEY` trong môi trường **backend**. Bật production/admin/kiosk keys. Không đặt những giá trị bí mật này trong frontend/Git.
 5. Backend kiểm tra/tạo bucket `attendance-photos` riêng tư. Nếu bucket đang public, startup bị từ chối; sửa quyền bucket trước.
 6. Kiểm tra `/readyz`, danh sách, cập nhật mặt trên một hồ sơ thử và chấm vào/ra; đối chiếu record, UUID receipt và object ảnh.
+
+Để kiểm tra đồng bộ mà không in vector, chạy truy vấn sau bằng SQL Editor trên dự án thử. Khi không có thay đổi, kết quả chỉ có trường `revision`.
+
+```sql
+select public.sync_attendance_gallery('test', revision)
+from public.attendance_gallery_state where singleton;
+```
+
+Mỗi tiến trình giữ một phiên bản trong RAM. Sau khi khôi phục database từ backup, khởi động lại tất cả tiến trình để nạp lại đầy đủ hồ sơ. Nếu cần quay về backend trước, có thể giữ nguyên migration 005.
 
 Migration được kiểm tra bằng PostgreSQL/PGlite và HTTPX transport giả. Chưa có xác nhận kết nối Supabase thật trong phiên phát triển; cần chạy bước 6 với dự án triển khai.
 

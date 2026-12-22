@@ -1,10 +1,14 @@
 from datetime import datetime
+import json
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 
 from backend.runtime.errors import AppError
+from backend.runtime.gallery import Gallery
 from backend.runtime.photos import BUCKET, SupabasePhotos
 from backend.runtime.supabase import SupabaseStore
 
@@ -64,6 +68,91 @@ class TransportTests(unittest.TestCase):
         store = SupabaseStore(self.client(lambda _: httpx.Response(200, json={"unexpected": True})))
         with self.assertRaises(AppError):
             store.get_request(str(uuid4()))
+
+    def test_gallery_poll_reuses_unchanged_vectors_and_applies_roster_by_id(self):
+        a = dict(employee_id="a", name="A", templates=[[1, 0], [1, 0]])
+        b = dict(employee_id="b", name="B", templates=[[0, 1]])
+        replies = iter(
+            [
+                {"revision": 2, "employees": [a, b]},
+                {"revision": 2},
+                {
+                    "revision": 4,
+                    "employees": [
+                        dict(b, templates=[[-1, 0]]),
+                        dict(a, name="Renamed", templates=None),
+                    ],
+                },
+                {"revision": 5, "employees": [dict(a, templates=[])]},
+                {"revision": 6, "employees": []},
+            ]
+        )
+        calls = []
+
+        def handler(request):
+            self.assertEqual(request.url.path, "/rest/v1/rpc/sync_attendance_gallery")
+            calls.append(json.loads(request.content))
+            return httpx.Response(200, json=next(replies))
+
+        store = SupabaseStore(self.client(handler))
+        gallery = Gallery(store, SimpleNamespace(model_id="m", dimensions=2))
+        with patch("backend.runtime.gallery.monotonic", return_value=10.0) as clock:
+            gallery.refresh()
+            original = gallery.snapshot()
+            clock.return_value = 100.0
+            gallery.refresh()
+            clock.return_value = 140.0
+            self.assertIs(gallery.snapshot().matrix, original.matrix)
+            self.assertIs(gallery.snapshot().template_person_idx, original.template_person_idx)
+            gallery.refresh()
+            self.assertEqual(gallery.snapshot().identities, ("b", "a", "a"))
+            self.assertEqual(gallery.snapshot().matrix.tolist(), [[-1, 0], [1, 0], [1, 0]])
+            matches = gallery.match_batch([[1, 0], [-1, 0]], thresholds=0.5, margin=0.08)
+            self.assertEqual([match[:2] for match in matches], [("a", "Renamed"), ("b", "B")])
+            gallery.refresh()
+            self.assertFalse(gallery.snapshot().employees[0]["compatible"])
+            self.assertEqual(gallery.snapshot().matrix.shape, (0, 2))
+            gallery.refresh()
+            self.assertEqual(gallery.snapshot().employees, ())
+        self.assertEqual(calls, [{"p_model_id": "m", "p_since": rev} for rev in (None, 2, 2, 4, 5)])
+
+    def test_gallery_failed_poll_cannot_renew_ttl_or_publish_an_invalid_revision(self):
+        a = dict(employee_id="a", name="A", templates=[[1, 0]])
+        replies = iter(
+            [
+                httpx.Response(200, json={"revision": 1, "employees": [a]}),
+                httpx.Response(503),
+                httpx.Response(200, json={"revision": True}),
+                httpx.Response(200, json={"revision": 2}),
+                httpx.Response(200, json={"revision": 2, "employees": [a, a]}),
+                httpx.Response(200, json={"revision": 2, "employees": [dict(a, employee_id="b", templates=None)]}),
+                httpx.Response(200, json={"revision": 2, "employees": [dict(a, templates=[[0, 0]])]}),
+                httpx.Response(200, json={"revision": 2, "employees": [dict(a, templates=[[0, 1]])]}),
+            ]
+        )
+        cursors = []
+
+        def handler(request):
+            cursors.append(json.loads(request.content)["p_since"])
+            return next(replies)
+
+        store = SupabaseStore(self.client(handler))
+        gallery = Gallery(store, SimpleNamespace(model_id="m", dimensions=2))
+        with patch("backend.runtime.gallery.monotonic", return_value=0.0) as clock:
+            gallery.refresh()
+            original = gallery.snapshot()
+            clock.return_value = 100.0
+            for _ in range(6):
+                with self.assertRaises(AppError):
+                    gallery.refresh()
+                self.assertIs(gallery.snapshot(), original)
+            clock.return_value = 121.0
+            with self.assertRaises(AppError) as expired:
+                gallery.snapshot()
+            self.assertEqual(expired.exception.code, "gallery_unavailable")
+            gallery.refresh()
+            self.assertEqual(gallery.snapshot().matrix.tolist(), [[0, 1]])
+        self.assertEqual(cursors, [None] + [1] * 7)
 
     def test_duplicate_evidence_preserves_object_and_requires_authenticated_verification(self):
         calls = []
@@ -140,3 +229,55 @@ class TransportTests(unittest.TestCase):
                 with self.assertRaises(AppError):
                     SupabasePhotos(self.client(handler)).initialize()
                 self.assertEqual(methods, ["GET"])
+
+    def test_supabase_store_v2_cameras_events_webhooks_and_outbox(self):
+        def handler(request):
+            path = request.url.path
+            if path.endswith("/cameras") and request.method == "POST":
+                return httpx.Response(201, json=[{"camera_id": "gate_1", "name": "Cổng 1", "enabled": True}])
+            if path.endswith("/attendance_events") and request.method == "GET":
+                return httpx.Response(200, json=[{"seq": 1, "event_id": "e1", "is_masked": True}])
+            if path.endswith("/webhook_endpoints") and request.method == "POST":
+                return httpx.Response(
+                    201,
+                    json=[
+                        {
+                            "endpoint_id": "wh_1",
+                            "name": "ERP",
+                            "url": "https://erp.local/hook",
+                            "secret": "hidden-secret",
+                            "events": ["attendance.recorded"],
+                            "enabled": True,
+                            "created_at": "2026-11-14T00:00:00Z",
+                            "updated_at": "2026-11-14T00:00:00Z",
+                        }
+                    ],
+                )
+            if path.endswith("/integration_outbox") and request.method == "GET":
+                return httpx.Response(200, json=[{"status": "delivered"}, {"status": "pending"}])
+            return httpx.Response(200, json=[])
+
+        store = SupabaseStore(self.client(handler))
+        cam = store.upsert_camera(
+            camera_id="gate_1",
+            name="Cổng 1",
+            source_type="rtsp",
+            source_url="rtsp://127.0.0.1/s",
+            direction="auto",
+            liveness_mode="crowd_balanced",
+            enabled=True,
+            now_iso="2026-11-14T00:00:00Z",
+        )
+        self.assertEqual(cam["camera_id"], "gate_1")
+        self.assertEqual(len(store.list_events(masked_only=True)), 1)
+        wh = store.create_webhook(
+            name="ERP",
+            url="https://erp.local/hook",
+            secret="hidden-secret",
+            events=["attendance.recorded"],
+            enabled=True,
+            now_iso="2026-11-14T00:00:00Z",
+        )
+        self.assertTrue(wh["has_secret"])
+        self.assertNotIn("secret", wh)
+        self.assertEqual(store.outbox_summary(), {"pending": 1, "delivered": 1, "failed": 0, "dead": 0})

@@ -18,7 +18,7 @@ from backend.runtime.assets import MODEL_ID
 from backend.runtime.errors import AppError
 from backend.runtime.gallery import Gallery
 from backend.runtime.settings import Settings
-from backend.runtime.store import replace_profile
+from backend.runtime.store import SqliteStore, replace_profile
 from backend.runtime.vision import Analysis, Face, Vision, align, context_crop, decode
 
 
@@ -326,6 +326,36 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.punch(key).json()["status"], "confirmed")
         self.assertEqual(len(list(self.settings.data_dir.rglob("*.jpg"))), 1)
 
+    def test_cloudfly_outage_leaves_pending_without_disk_fallback(self):
+        self.enroll()
+        settings = replace(
+            self.settings, photo_backend="cloudfly", cloudfly_bucket="test-photos",
+            cloudfly_access_key_id="fixture-access", cloudfly_secret_access_key="fixture-secret",
+        )
+        key = str(uuid4())
+        with patch("backend.runtime.cloudfly.get_session") as session:
+            s3 = session.return_value.create_client.return_value
+            s3.get_bucket_acl.return_value = {
+                "Owner": {"ID": "owner"}, "Grants": [{"Grantee": {"ID": "owner"}}],
+            }
+            from botocore.exceptions import ClientError
+            s3.get_bucket_policy.side_effect = ClientError({"Error": {"Code": "NoSuchBucketPolicy"}}, "BucketPolicy")
+            with TestClient(create_app(settings, vision=self.vision, clock=lambda: self.now)) as client:
+                self.assertEqual(client.get("/api/system/capabilities").json()["photo_backend"], "cloudfly")
+                s3.put_object.side_effect = ClientError({"ResponseMetadata": {"HTTPStatusCode": 403}}, "PutObject")
+                self.assertEqual(self.punch(key, client=client).status_code, 503)
+                self.assertEqual(client.app.state.core.request_status(key)["status"], "pending")
+                self.assertEqual(list(self.settings.data_dir.rglob("*.jpg")), [])
+                s3.put_object.side_effect = None
+                s3.put_object.return_value = {"ETag": "tag1"}
+                s3.head_object.side_effect = lambda **_: {
+                    "ETag": "tag1", "ContentLength": len(s3.put_object.call_args.kwargs["Body"]),
+                    "ContentType": "image/jpeg", "Metadata": s3.put_object.call_args.kwargs["Metadata"],
+                }
+                self.assertEqual(self.punch(key, client=client).json()["status"], "confirmed")
+                self.assertEqual(self.punch(key, client=client).json()["replayed"], True)
+                self.assertEqual(s3.put_object.call_count, 2)
+
     def test_db_failure_after_photo_does_not_replace_evidence_on_retry(self):
         self.enroll()
         key = str(uuid4())
@@ -401,7 +431,12 @@ class RuntimeTests(unittest.TestCase):
         admin, kiosk = "a" * 32, "k" * 32
         self.client = self.start(replace(self.settings, admin_key=admin, kiosk_key=kiosk))
         self.assertEqual(self.client.get("/api/employees").status_code, 401)
+        self.client.headers["Authorization"] = "Bearer " + admin
+        camera = dict(name="Gate", source_type="rtsp", source_url="rtsp://example.test/live", enabled=False)
+        self.assertEqual(self.client.post("/api/cameras", json=camera).status_code, 201)
+        self.assertEqual(self.client.get("/api/cameras").json()[0]["source_url"], camera["source_url"])
         self.client.headers["Authorization"] = "Bearer " + kiosk
+        self.assertEqual(self.client.get("/api/cameras").json()[0]["source_url"], "")
         self.assertEqual(self.client.get("/api/session").json()["role"], "kiosk")
         self.assertEqual(self.enroll().status_code, 403)
         self.assertEqual(self.client.get("/api/employees").status_code, 200)
@@ -483,6 +518,34 @@ class RuntimeTests(unittest.TestCase):
 
 
 class GalleryAndVisionTests(unittest.TestCase):
+    def test_sqlite_poll_skips_profile_reads_and_observes_external_edits(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / "employees.db"
+        store, writer = SqliteStore(path), SqliteStore(path)
+        vision = FakeVision()
+        gallery = Gallery(store, vision)
+        gallery.refresh()
+        self.assertEqual(gallery.snapshot().employees, ())
+        writer.create_employee(
+            dict(employee_id="NV1", name="A", face_model=MODEL_ID, face_encoding=vision.vector.tolist())
+        )
+        gallery.refresh()
+        old = gallery.snapshot()
+        self.assertEqual(old.identities, ("NV1",))
+        with patch("backend.runtime.store.json.loads", side_effect=AssertionError("profiles read on idle poll")):
+            gallery.refresh()
+        self.assertIs(gallery.snapshot().matrix, old.matrix)
+        vision.model_id = "other-model"
+        gallery.refresh()
+        self.assertEqual(gallery.snapshot().identities, ())
+        vision.model_id = MODEL_ID
+        gallery.refresh()
+        self.assertEqual(gallery.snapshot().identities, ("NV1",))
+        with writer.connection(write=True) as db:
+            db.execute("DELETE FROM employees WHERE employee_id='NV1'")
+        gallery.refresh()
+        self.assertEqual(gallery.snapshot().employees, ())
+
     def test_margin_compares_people_not_templates(self):
         v = FakeVision()
         e = replace_profile(
@@ -490,11 +553,10 @@ class GalleryAndVisionTests(unittest.TestCase):
             {"face_model": MODEL_ID, "face_templates": [v.vector.tolist()] * 5, "face_encoding": v.vector.tolist()},
         )
 
-        class Store:
-            def list_employees(self):
-                return [e]
-
-        gallery = Gallery(Store(), v)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        store = SqliteStore(Path(directory) / "employees.db")
+        store.create_employee(e)
+        gallery = Gallery(store, v)
         gallery.refresh()
         self.assertEqual(gallery.match(v.vector, threshold=0.5, margin=0.08)[0], "emp_001")
         with self.assertRaises(ValueError):

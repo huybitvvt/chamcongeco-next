@@ -12,7 +12,7 @@ jobs:
           version: '0.13.8'
           enable-cache: true
       - run: uv sync --project backend --frozen
-      - run: uv run --project backend ruff check backend/src/backend/runtime backend/scripts/download_models.py backend/scripts/import_csv.py backend/scripts/benchmark_runtime.py backend/scripts/verify_enrollment.py backend/tests/test_runtime.py backend/tests/test_import.py backend/tests/test_transport.py backend/tests/test_quality.py
+      - run: uv run --project backend ruff check backend/src/backend/runtime backend/scripts/download_models.py backend/scripts/import_csv.py backend/scripts/benchmark_runtime.py backend/scripts/benchmark_multiface.py backend/scripts/verify_enrollment.py backend/tests/test_runtime.py backend/tests/test_import.py backend/tests/test_transport.py backend/tests/test_quality.py backend/tests/test_tracker.py backend/tests/test_multiface.py backend/tests/test_integrations.py
       - run: uv run --project backend pytest backend/tests -q
       - name: Real ONNX and HTTP/storage smoke with public developer samples
         run: |

@@ -59,7 +59,8 @@ begin
     select * into e from employees where employee_id=p_employee_id for update;
     if not found then return attendance_error('employee_not_found','Không tìm thấy nhân viên.',404); end if;
     profiles := e.face_profiles || jsonb_build_object(e.face_model,
-        case when jsonb_array_length(e.face_templates)>0 then e.face_templates else jsonb_build_array(to_jsonb(e.face_encoding)) end)
+        case when jsonb_array_length(e.face_templates)>0 then e.face_templates
+             when e.face_encoding is null then '[]'::jsonb else jsonb_build_array(to_jsonb(e.face_encoding)) end)
         || jsonb_build_object(p_changes->>'face_model',p_changes->'face_templates');
     update employees set face_encoding=array(select jsonb_array_elements_text(p_changes->'face_encoding')::double precision),
         face_model=p_changes->>'face_model',face_templates=p_changes->'face_templates',face_profiles=profiles,

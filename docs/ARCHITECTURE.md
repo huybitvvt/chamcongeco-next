@@ -39,7 +39,11 @@ ONNX sessions nạp một lần, CPU mặc định 1 luồng/session, OpenCL và
 
 ## Gallery và I/O
 
-Gallery ma trận float32 bất biến, thay tham chiếu sau khi refresh hoàn tất. Nhận diện không tải lại vector. Màn danh sách dùng metadata cache + attendance, không truy vấn vector mỗi lần. Đăng ký/cập nhật refresh ngay; tác vụ nền refresh mỗi 30 giây; quá 120 giây chưa đồng bộ thành công thì từ chối nhận diện/list/readiness. Sau khi sửa trực tiếp DB phải chờ refresh hoặc khởi động lại; sau xóa/quyền khẩn cấp nên khởi động lại để hết cache ngay.
+Gallery lưu ma trận float32 chỉ đọc trong RAM. Đăng ký, cập nhật và khóa hồ sơ qua API đồng bộ ngay trên tiến trình ghi. Mỗi tiến trình kiểm tra phiên bản mỗi 30 giây để nhận thay đổi từ nguồn khác. Nếu phiên bản giữ nguyên, backend chỉ cập nhật mốc kiểm tra thành công và dùng lại ma trận. Ghi công không làm đổi phiên bản hồ sơ.
+
+Supabase dùng RPC `sync_attendance_gallery` từ [migration 005](../backend/supabase/005_gallery_sync.sql). Lần đầu nạp các mẫu của model đang chạy. Khi phiên bản thay đổi, RPC trả danh sách nhân viên đang hoạt động cùng các mẫu cần thay. Trường `templates` bằng `null` cho phép dùng lại mẫu cùng mã nhân viên, mảng rỗng xóa mẫu cũ. Nhân viên đã xóa hoặc bị khóa biến mất khỏi danh sách. SQLite đọc phiên bản và hồ sơ trong cùng giao dịch, chỉ đọc lại hồ sơ trên đĩa khi có thay đổi.
+
+Backend chỉ công bố ma trận mới sau khi kiểm tra xong toàn bộ kết quả. Lỗi đồng bộ không gia hạn dữ liệu cũ. Sau 120 giây chưa xác minh được phiên bản, nhận diện, danh sách chấm công và `/readyz` trả lỗi 503. Với thay đổi khẩn cấp từ bên ngoài, khởi động lại các tiến trình để xóa cache ngay.
 
 SQLite dùng WAL, foreign keys và `BEGIN IMMEDIATE` cho ghi. Giao dịch ngắn, không giữ khóa DB trong lúc ONNX hoặc lưu ảnh. Supabase dùng một HTTPX Client pooling; reserve/complete là RPC với khóa giao dịch theo UUID và nhân viên/ngày. Không retry ghi tự động ở transport.
 
@@ -56,3 +60,7 @@ Hai ý định khác nhau cùng lúc được điều phối; mặc định auto
 Production bắt buộc admin key ≥32 ký tự; kiosk key khác admin và không được đăng ký/cập nhật mặt. Mỗi API nghiệp vụ kiểm tra bearer; consent kiểm tra phía server. SQLite/ảnh không được phục vụ như static files. Supabase chỉ server giữ secret, bảng/RPC khóa quyền anon/authenticated, bucket riêng tư.
 
 CORS là danh sách origin rõ ràng; không thay thế xác thực. UI giữ key ở sessionStorage, nhập riêng khi chạy; không có secret trong Vite bundle. Backend chỉ log tên route, trạng thái và thời gian; không log ảnh/vector/mã truy cập. Hạn chế tiếp cận máy trạm, dùng HTTPS và phân quyền thư mục dữ liệu khi vận hành.
+
+## Mở rộng chấm công tập thể, RTSP & ERP/HRM
+
+Kiến trúc đa khuôn mặt (3 hồ sơ model `fast`/`balanced`/`max_mask`, tự chọn Execution Provider, Pure-NumPy ByteTrack, đồng thuận đa khung hình, WebSocket + HTTP fallback, RTSP Edge Worker, `attendance_events` và Outbox Webhook HMAC-SHA256) được mô tả chi tiết tại [MULTI_FACE_AND_ERP.md](MULTI_FACE_AND_ERP.md).

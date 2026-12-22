@@ -1,22 +1,22 @@
-# Render Free demo; run the Supabase migrations before deploying.
+# Render Free demo uses disposable SQLite. See docs/RENDER.md before enabling Supabase.
 # FACE_CORS_ORIGINS must be the actual static site's HTTPS URL.
 services:
   - type: web
-    name: chamcongeco-api-test
+    name: chamcongeco-api
     runtime: docker
     repo: https://github.com/huybitvvt/chamcongeco-next
-    branch: main
+    branch: deploy/render-handover-20261222
     region: singapore
     plan: free
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     healthCheckPath: /readyz
-    autoDeployTrigger: commit
+    autoDeployTrigger: off
     envVars:
       - key: APP_ENV
         value: production
       - key: STORAGE_BACKEND
-        value: supabase
+        value: sqlite
       - key: FACE_ENGINE
         value: insightface
       - key: FACE_DOWNLOAD_MODELS
@@ -35,20 +35,16 @@ services:
         generateValue: true
       - key: FACE_CORS_ORIGINS
         sync: false
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SECRET_KEY
-        sync: false
 
   - type: web
-    name: chamcongeco-test
+    name: chamcongeco
     runtime: static
     repo: https://github.com/huybitvvt/chamcongeco-next
-    branch: main
+    branch: deploy/render-handover-20261222
     rootDir: frontend
     buildCommand: bun install --frozen-lockfile && bun run build
     staticPublishPath: ./dist
-    autoDeployTrigger: commit
+    autoDeployTrigger: off
     envVars:
       - key: BUN_VERSION
         value: "1.4.0"
@@ -57,7 +53,7 @@ services:
       - key: VITE_API_URL
         fromService:
           type: web
-          name: chamcongeco-api-test
+          name: chamcongeco-api
           envVarKey: RENDER_EXTERNAL_URL
     routes:
       - type: rewrite
@@ -78,7 +74,7 @@ services:
         value: "camera=(self), microphone=()"
       - path: /*
         name: Content-Security-Policy
-        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://*.onrender.com; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://*.onrender.com wss://*.onrender.com; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
       - path: /assets/*
         name: Cache-Control
         value: public, max-age=31536000, immutable

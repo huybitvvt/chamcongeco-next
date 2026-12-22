@@ -15,6 +15,8 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
   const [mode, setMode] = useState<'guided' | 'upload'>('guided')
   const [files, setFiles] = useState<File[]>([])
   const [urls, setUrls] = useState<string[]>([])
+  const [maskedFile, setMaskedFile] = useState<File | null>(null)
+  const [maskedUrl, setMaskedUrl] = useState<string | null>(null)
   const [consented, setConsented] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -35,6 +37,16 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
     setUrls(preview)
     return () => preview.forEach(url => URL.revokeObjectURL(url))
   }, [files])
+  useEffect(() => {
+    if (!maskedFile) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      setMaskedUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(maskedFile)
+    setMaskedUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [maskedFile])
   useEffect(() => () => submissionRef.current?.abort(), [])
   const badPhoto = invalidIndex === null ? undefined : camera.photos[POSES[invalidIndex].id]
   useEffect(() => {
@@ -58,7 +70,7 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
 
   const changeMode = (next: typeof mode) => {
     if (submitting || next === mode) return
-    camera.clear(); setFiles([]); setMessage(null); setInvalidIndex(null); setMode(next)
+    camera.clear(); setFiles([]); setMaskedFile(null); setMessage(null); setInvalidIndex(null); setMode(next)
   }
   const start = (pose?: PoseId, restart?: boolean) => {
     if (!name.trim() || !consented || submitting || success) return
@@ -70,14 +82,16 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!name.trim() || !consented || submittingRef.current || cameraBusy || success || invalidIndex !== null) return
-    const selected = mode === 'guided' ? POSES.flatMap(pose => camera.photos[pose.id] ? [camera.photos[pose.id]!.file] : []) : files
-    if (!selected.length || mode === 'guided' && selected.length !== 5) return
+    const baseSelected = mode === 'guided' ? POSES.flatMap(pose => camera.photos[pose.id] ? [camera.photos[pose.id]!.file] : []) : files
+    if (!baseSelected.length || mode === 'guided' && baseSelected.length !== 5) return
+    const selected = mode === 'guided' && maskedFile ? [...baseSelected, maskedFile] : baseSelected
+    const poseList = mode === 'guided' ? [...POSES.map(pose => pose.id), ...(maskedFile ? ['masked'] : [])] : undefined
     const controller = new AbortController()
     submissionRef.current = controller
     submittingRef.current = true
     setSubmitting(true); setMessage(null)
     try {
-      const saved = await enrollEmployee(name.trim(), selected, employee?.employee_id, controller.signal, mode === 'guided' ? POSES.map(pose => pose.id) : undefined)
+      const saved = await enrollEmployee(name.trim(), selected, employee?.employee_id, controller.signal, poseList)
       if (!controller.signal.aborted) setMessage({ type: 'success', text: `Đã lưu ${saved.name} · Mã ${saved.employee_id} · ${saved.template_count} ảnh khuôn mặt.` })
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -129,13 +143,46 @@ export function EnrollmentTab({ onEnrolled, employee }: Props) {
         <div className="enrollment-confirm">
           <h3 className="form-section-title">3. Kiểm tra và lưu</h3>
           <p>{mode === 'guided' ? 'Thu đủ 5 góc và kiểm tra các ảnh trước khi lưu. Có thể chụp lại từng góc.' : 'Kiểm tra các ảnh và họ tên trước khi lưu.'}</p>
+          {mode === 'guided' && complete ? (
+            <div className="masked-addon">
+              <div className="masked-addon-copy">
+                <strong>Ảnh đeo khẩu trang bổ sung (tùy chọn)</strong>
+                <span>Khuyến nghị cho xưởng bắt buộc đeo khẩu trang để tăng độ khớp khi chấm công tập thể.</span>
+              </div>
+              {maskedFile ? (
+                <div className="masked-addon-preview">
+                  {maskedUrl ? <img src={maskedUrl} alt="Ảnh đeo khẩu trang bổ sung" /> : null}
+                  <span>{maskedFile.name}</span>
+                  <Button kind="ghost" size="sm" type="button" disabled={submitting || success} onClick={() => setMaskedFile(null)}>Xóa</Button>
+                </div>
+              ) : (
+                <label className="cds--btn cds--btn--tertiary cds--btn--sm masked-addon-btn" htmlFor="masked-face-image">
+                  Thêm 1 ảnh đeo khẩu trang
+                  <input
+                    id="masked-face-image"
+                    type="file"
+                    hidden
+                    disabled={submitting || success}
+                    accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                    onChange={event => {
+                      const picked = event.target.files?.[0]
+                      if (picked && ['image/jpeg', 'image/png'].includes(picked.type) && picked.size > 0 && picked.size <= 5 * 1024 * 1024) {
+                        setMaskedFile(picked)
+                      }
+                      event.target.value = ''
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          ) : null}
           <Button className="enrollment-submit" type="submit" disabled={!name.trim() || !consented || submitting || success || cameraBusy || invalidIndex !== null || (mode === 'guided' ? !complete : !files.length)}>
             {submitting ? 'Đang lưu hồ sơ…' : 'Lưu nhân viên'}
           </Button>
           {message ? <div className="submission-result"><InlineNotification kind={message.type} role={message.type === 'error' ? 'alert' : 'status'}
             title={message.type === 'success' ? 'Đăng ký thành công' : 'Chưa thể lưu hồ sơ'} subtitle={message.text} hideCloseButton lowContrast />
             {success ? <><Button kind="ghost" type="button" className="message-action" onClick={onEnrolled}>Chuyển sang chấm công</Button>
-              {!employee ? <Button kind="ghost" type="button" onClick={() => { camera.clear(); setName(''); setFiles([]); setConsented(false); setMessage(null); setInvalidIndex(null); document.getElementById('employee-name')?.focus() }}>Đăng ký người tiếp theo</Button> : null}</> : null}
+              {!employee ? <Button kind="ghost" type="button" onClick={() => { camera.clear(); setName(''); setFiles([]); setMaskedFile(null); setConsented(false); setMessage(null); setInvalidIndex(null); document.getElementById('employee-name')?.focus() }}>Đăng ký người tiếp theo</Button> : null}</> : null}
           </div> : null}
         </div>
       </div>

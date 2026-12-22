@@ -7,7 +7,7 @@
     "dev": "node scripts/prepare-vision.mjs && vite",
     "build": "node scripts/prepare-vision.mjs && tsc -b && vite build",
     "prepare:vision": "node scripts/prepare-vision.mjs",
-    "test:unit": "bun test tests/enrollment.test.ts",
+    "test:unit": "bun test tests/enrollment.test.ts tests/overlay.test.ts",
     "lint": "oxlint",
     "preview": "vite preview"
   },

@@ -16,7 +16,7 @@ COPY backend/scripts ./scripts
 RUN uv sync --frozen --no-dev && chown -R app:app /app
 USER app
 ARG FACE_DOWNLOAD_MODELS=0
-RUN if [ "$FACE_DOWNLOAD_MODELS" = "1" ]; then APP_ENV=development python scripts/download_models.py; fi
+RUN if [ "$FACE_DOWNLOAD_MODELS" = "1" ]; then APP_ENV=development python scripts/download_models.py --with-mask; fi
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD python -c "import os; from urllib.request import urlopen; urlopen('http://127.0.0.1:' + os.getenv('PORT', '8000') + '/readyz', timeout=4).read()"
